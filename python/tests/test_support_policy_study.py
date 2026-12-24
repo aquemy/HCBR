@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,7 @@ import pytest
 from sklearn.metrics import matthews_corrcoef
 from sklearn.model_selection import StratifiedKFold
 
-from hcbr import FeatureSetEncoder, HCBRClassifier
+from hcbr import FeatureSetEncoder, HCBRClassifier, _core
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "experiments" / "support_policy"))
 
@@ -21,6 +23,20 @@ import analyze
 import run
 
 ARMS = [(policy, epochs) for policy in analyze.POLICIES for epochs in analyze.EPOCHS]
+
+
+def test_the_arms_are_in_the_order_of_the_protocol() -> None:
+    assert list(analyze.ARMS) == ARMS
+    assert ARMS == [
+        ("all_cases", 0),
+        ("all_cases", 1),
+        ("all_cases", 5),
+        ("all_cases", 20),
+        ("same_class", 0),
+        ("same_class", 1),
+        ("same_class", 5),
+        ("same_class", 20),
+    ]
 
 
 # ---------------------------------------------------------------------------- the runner
@@ -107,6 +123,8 @@ def test_training_orders() -> None:
     assert list(first["file"]) == list(train)  # ascending: the order of the file
     assert sorted(first["random"]) == list(train)
     assert list(first["random"]) != list(train)
+    # The generator is the one the protocol names.
+    assert list(first["random"]) == list(np.random.default_rng([4, 2]).permutation(train))
     # The order is a function of the repetition and of the fold, and of nothing else.
     assert list(run.training_orders(train, 4, 2)["random"]) == list(first["random"])
     others = [(5, 2), (4, 3), (1004, 2), (2, 4)]
@@ -119,9 +137,12 @@ def test_a_repetition(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[list[int], list[int]]] = []
     real = run.fold_counts
 
+    returned: list[Any] = []
+
     def spy(cells: Any, labels: Any, train: Any, test: Any) -> Any:
         calls.append((list(train), list(test)))
-        return real(cells, labels, train, test)
+        returned.append(real(cells, labels, train, test))
+        return returned[-1]
 
     monkeypatch.setattr(run, "fold_counts", spy)
     lines = run.repetition("adult", "decision", 7, "quick")
@@ -161,6 +182,11 @@ def test_a_repetition(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         for line in lines
     }
+    # A line carries the counts of the call made with the order it names.
+    for fold in range(run.N_SPLITS):
+        for policy, epochs in ARMS:
+            assert by_key[fold, "random", policy, epochs] == returned[2 * fold][policy, epochs]
+            assert by_key[fold, "file", policy, epochs] == returned[2 * fold + 1][policy, epochs]
     for fold in range(run.N_SPLITS):
         for policy in run.POLICIES:
             assert by_key[fold, "random", policy, 0] == by_key[fold, "file", policy, 0]
@@ -208,6 +234,27 @@ def test_made_up_tables_are_not_datasets() -> None:
     assert not np.array_equal(cells, run.dataset("heart", "quick")[0])
 
 
+def test_the_full_run_reads_the_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    def load(name: str) -> Any:
+        asked.append(name)
+        return run.fetch_data.Table(
+            columns=["1", "2"], rows=[["a", None], ["b", "c"], ["a", "c"]], labels=[1, 0, 1]
+        )
+
+    monkeypatch.setattr(run.fetch_data, "load", load)
+    run.dataset.cache_clear()
+    try:
+        cells, labels = run.dataset("heart", "full")
+    finally:
+        run.dataset.cache_clear()
+    assert asked == ["heart"]
+    assert cells.tolist() == [["a", None], ["b", "c"], ["a", "c"]]
+    assert cells.dtype == object
+    assert labels.tolist() == [1, 0, 1]
+
+
 def test_the_command_runs_end_to_end_on_made_up_tables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -220,7 +267,7 @@ def test_the_command_runs_end_to_end_on_made_up_tables(
     info = json.loads((tmp_path / "run.json").read_text())
     assert info["scale"] == "quick"
     assert info["seeds"] == {"noise": [9000, 9001], "decision": [9100, 9101]}
-    assert len(info["extension_sha256"]) == 64
+    assert info["extension_sha256"] == hashlib.sha256(Path(_core.__file__).read_bytes()).hexdigest()
     assert (info["policies"], info["epochs"], info["orders"]) == (
         ["all_cases", "same_class"],
         [0, 1, 5, 20],
@@ -245,12 +292,13 @@ def test_the_command_runs_end_to_end_on_made_up_tables(
     assert "**Defaults: `support_policy=" in text
 
     # Lines that claim to be the full run but are not are refused too.
-    (tmp_path / "run.json").write_text(json.dumps(info | {"scale": "full"}))
+    relabelled = info | {"scale": "full", "uncommitted_changes": False}
+    (tmp_path / "run.json").write_text(json.dumps(relabelled))
     content = (tmp_path / "folds.csv").read_text().replace("quick,", "full,")
     (tmp_path / "folds.csv").write_text(content)
     (tmp_path / "RESULTS.md").unlink()
     assert analyze.main(["--results", str(tmp_path)]) == 1
-    assert "not the run of the protocol" in capsys.readouterr().err
+    assert "is not a fold of adult" in capsys.readouterr().err  # made-up tables, not the datasets
     assert not (tmp_path / "RESULTS.md").exists()
 
 
@@ -271,6 +319,59 @@ def test_the_full_run_refuses_a_changed_tree_and_results_that_are_there(
     assert "not made twice" in capsys.readouterr().err
 
 
+def git(directory: Path, *arguments: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_the_state_of_the_tree_is_read_from_git(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "kept.txt").write_text("a")
+    (tmp_path / ".gitignore").write_text("ignored/\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "first")
+    assert not run.uncommitted_changes(tmp_path)
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored" / "x").write_text("x")
+    assert not run.uncommitted_changes(tmp_path)  # what git ignores does not count
+    (tmp_path / "new.txt").write_text("b")
+    assert run.uncommitted_changes(tmp_path)  # a file git does not know
+    (tmp_path / "new.txt").unlink()
+    (tmp_path / "kept.txt").write_text("changed")
+    assert run.uncommitted_changes(tmp_path)  # a tracked file that differs
+
+
+def test_the_full_run_records_the_tree_as_it_was_before_its_own_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "results"
+    states = iter([False, False])  # clean at the start, clean when the last fit is done
+
+    def state() -> bool:
+        # The results of the run are in the tree once written: looking then would say "changed".
+        return output.exists() or next(states)
+
+    monkeypatch.setattr(run, "uncommitted_changes", state)
+    monkeypatch.setattr(run.fetch_data, "fetch", lambda *_, **__: [])
+    monkeypatch.setattr(run, "repetition", lambda *_: [dict.fromkeys(run.FIELDS, 0)])
+    assert run.main(["--output", str(output)]) == 0
+    info = json.loads((output / "run.json").read_text())
+    assert (info["scale"], info["uncommitted_changes"]) == ("full", False)
+    assert info["seeds"] == {"noise": list(range(1000, 1020)), "decision": list(range(20))}
+    assert next(states, "used up") == "used up"  # looked exactly twice
+
+    # A tree that changed while the run was going is recorded as such.
+    changed = tmp_path / "changed"
+    states = iter([False, True])
+    monkeypatch.setattr(run, "uncommitted_changes", lambda: changed.exists() or next(states))
+    assert run.main(["--output", str(changed)]) == 0
+    assert json.loads((changed / "run.json").read_text())["uncommitted_changes"] is True
+
+
 # ---------------------------------------------------------------------------- the analysis
 
 
@@ -289,10 +390,16 @@ def test_mcc_is_the_usual_one_and_zero_where_undefined() -> None:
     assert analyze.mcc(50_000, 0, 0, 195_000) == pytest.approx(1.0)
 
 
+CASES = dict.fromkeys(analyze.DATASETS, 2000)  # what the made-up lines below hold out
+
+
 def lines_for(
     value: Any, seeds: dict[str, tuple[int, ...]] = analyze.SEEDS, order: str = "random"
 ) -> list[dict[str, Any]]:
-    """Return complete lines of one order; ``value(set, dataset, seed, policy, epochs)`` is tp."""
+    """Return complete lines of one order; ``value(set, dataset, seed, policy, epochs)`` is tp.
+
+    Each fold holds out 200 cases of 2,000, half of them positive.
+    """
     return [
         {
             "scale": "full",
@@ -373,6 +480,20 @@ def test_lines_that_are_not_the_run_of_the_protocol_are_refused() -> None:
         analyze.repetitions(lines, "random", seeds={"noise": (1000,), "decision": (0,)})
     with pytest.raises(analyze.StudyError, match="an order that is not"):
         analyze.repetitions([*lines, lines[0] | {"order": "sorted"}], "random")
+    # Lines that are not made from the datasets of the manifest.
+    analyze.repetitions(lines, "random", cases=CASES)
+    with pytest.raises(analyze.StudyError, match="is not a fold of heart"):
+        analyze.repetitions(lines, "random", cases=CASES | {"heart": 270})
+    short = [
+        line | {"n_train": 1801, "n_test": 199, "tn": 99}
+        if (line["dataset"], line["seed"], line["fold"]) == ("skin", 3, 9)
+        else line
+        for line in lines
+    ]
+    with pytest.raises(analyze.StudyError, match="holds out 1999 cases, not 2000"):
+        analyze.repetitions(short, "random", cases=CASES)
+    assert set(analyze.manifest_cases()) == set(analyze.DATASETS)
+    assert analyze.manifest_cases()["heart"] == 270
     # The seeds of one set under the name of the other.
     swapped = [
         line | {"set": "noise" if line["set"] == "decision" else "decision"} for line in lines
@@ -433,6 +554,7 @@ def differences(means: list[float]) -> tuple[dict[str, Any], dict[str, Any]]:
         ([0.05, 0.05, 0.05, 0.05, -0.05, -0.05, 0], 4, 2, None),  # a margin of two
         ([0.02, 0.02, 0.02, -0.005, -0.005, -0.005, -0.005], 3, 0, None),  # macro below 0.01
         ([-0.05, -0.05, -0.05, 0, 0, 0, 0], 0, 3, "b"),
+        ([-0.02, -0.02, -0.02, 0.005, 0.005, 0.005, 0.005], 0, 3, None),  # macro above -0.01
         ([0.05, 0.05, 0.05, -0.3, 0, 0, 0], 3, 1, None),  # wins but loses on average
         ([0, 0, 0, 0, 0, 0, 0], 0, 0, None),
     ],
@@ -446,6 +568,11 @@ def test_the_rule_over_the_datasets(
     assert comparison.preferred == preferred
 
 
+#: The spread of the noise set in :func:`scores_from`, before the factor of each arm (1 to 9).
+#: Small enough for a difference of 0.01 between any two arms to be resolved.
+JITTER = np.array([0.0005, -0.0005] * 10)
+
+
 def scores_from(value: Any, noise_value: Any = None) -> analyze.Values:
     """``value(dataset, policy, epochs)`` is the mean MCC of the decision set.
 
@@ -454,7 +581,7 @@ def scores_from(value: Any, noise_value: Any = None) -> analyze.Values:
     paired differences keep their mean; the noise set has the means of ``noise_value`` (default:
     all equal) and a small spread that differs from arm to arm.
     """
-    jitter = np.array([0.004, -0.004] * 10)
+    jitter = JITTER
     wide = np.linspace(-0.2, 0.2, 20)
 
     def spread(policy: str, epochs: int) -> Any:
@@ -488,90 +615,127 @@ def by_level(levels: dict[int, float], other: dict[int, float] | None = None) ->
 
 
 @pytest.mark.parametrize(
-    ("levels", "expected"),
+    ("all_cases", "same_class", "expected"),
     [
-        ({0: 0.40, 1: 0.50, 5: 0.503, 20: 0.506}, 1),  # 1 beats 0; nothing larger beats 1
-        ({0: 0.5, 1: 0.5, 5: 0.5, 20: 0.5}, 0),  # no difference: the smallest
-        ({0: 0.6, 1: 0.59, 5: 0.55, 20: 0.4}, 0),  # training harms
-        ({0: 0.3, 1: 0.4, 5: 0.5, 20: 0.6}, 20),  # every step helps
-        ({0: 0.5, 1: 0.3, 5: 0.6, 20: 0.6}, 5),  # 5 beats 0 and 1; 20 adds nothing
-        ({0: 0.5, 1: 0.3, 5: 0.505, 20: 0.508}, 0),  # 1 is worse, and nothing beats 0 by enough
-        ({0: 0.40, 1: 0.409, 5: 0.418, 20: 0.427}, 5),  # steps of 0.009: only the larger gaps count
+        # No difference anywhere: the first arm of the order.
+        ({0: 0.5, 1: 0.5, 5: 0.5, 20: 0.5}, None, ("all_cases", 0)),
+        # 1 epoch beats 0; larger levels add less than what counts.
+        ({0: 0.40, 1: 0.50, 5: 0.503, 20: 0.506}, None, ("all_cases", 1)),
+        ({0: 0.6, 1: 0.585, 5: 0.55, 20: 0.4}, None, ("all_cases", 0)),  # training harms
+        ({0: 0.3, 1: 0.4, 5: 0.5, 20: 0.6}, None, ("all_cases", 20)),  # every step helps
+        ({0: 0.5, 1: 0.3, 5: 0.6, 20: 0.6}, None, ("all_cases", 5)),
+        # Steps of 0.009 are each too small; 0 loses to 5 and 20, 1 loses to 20, 5 to nothing.
+        ({0: 0.40, 1: 0.409, 5: 0.418, 20: 0.427}, None, ("all_cases", 5)),
+        # same_class ahead by less than what counts: all_cases stays.
+        (
+            {0: 0.5, 1: 0.5, 5: 0.5, 20: 0.5},
+            {0: 0.509, 1: 0.509, 5: 0.509, 20: 0.509},
+            ("all_cases", 0),
+        ),
+        # same_class ahead at every level: every all_cases arm is dominated.
+        ({0: 0.5, 1: 0.5, 5: 0.5, 20: 0.5}, {0: 0.6, 1: 0.6, 5: 0.6, 20: 0.6}, ("same_class", 0)),
+        # same_class wins only once trained for long; all_cases is flat.
+        ({0: 0.5, 1: 0.5, 5: 0.5, 20: 0.5}, {0: 0.3, 1: 0.4, 5: 0.6, 20: 0.6}, ("same_class", 5)),
+        # The best all_cases arm is level with the best same_class arm: all_cases, at that level.
+        ({0: 0.4, 1: 0.4, 5: 0.4, 20: 0.6}, {0: 0.6, 1: 0.5, 5: 0.5, 20: 0.5}, ("all_cases", 20)),
+        # all_cases best untrained; same_class better at trained levels only, and below that.
+        (
+            {0: 0.60, 1: 0.40, 5: 0.40, 20: 0.40},
+            {0: 0.55, 1: 0.45, 5: 0.45, 20: 0.45},
+            ("all_cases", 0),
+        ),
     ],
 )
-def test_the_level_of_a_policy_is_the_smallest_that_no_larger_level_beats(
-    levels: dict[int, float], expected: int
+def test_the_defaults_are_the_first_arm_that_nothing_is_preferred_to(
+    all_cases: dict[int, float], same_class: dict[int, float] | None, expected: analyze.Arm
 ) -> None:
-    scores = scores_from(by_level(levels))
-    comparisons = analyze.compare_levels(scores, "all_cases")
-    assert sorted(comparisons) == [(1, 0), (5, 0), (5, 1), (20, 0), (20, 1), (20, 5)]
-    assert analyze.level_of(comparisons) == expected
-    for (larger, smaller), comparison in comparisons.items():
-        assert (comparison.a, comparison.b) == (
-            analyze.epochs_label(larger),
-            analyze.epochs_label(smaller),
+    scores = scores_from(by_level(all_cases, same_class))
+    decision = analyze.decide(scores)
+    assert decision.arm == (decision.policy, decision.epochs) == expected
+    assert len(decision.comparisons) == 28
+    means = {
+        (policy, epochs): (all_cases if policy == "all_cases" else same_class or all_cases)[epochs]
+        for policy, epochs in ARMS
+    }
+    for (a, b), comparison in decision.comparisons.items():
+        assert ARMS.index(a) < ARMS.index(b)
+        assert (comparison.a, comparison.b) == (analyze.arm_label(a), analyze.arm_label(b))
+        assert comparison.macro == pytest.approx(means[a] - means[b])
+    # With the same difference on every dataset, an arm is dominated exactly by those that are
+    # ahead of it by 0.01 or more; nothing is preferred to the defaults, and every arm before
+    # them in the order is dominated.
+    for arm in ARMS:
+        ahead = [other for other in ARMS if means[other] - means[arm] >= 0.01]
+        assert decision.dominated_by[arm] == ahead, arm
+    assert decision.dominated_by[expected] == []
+    assert all(decision.dominated_by[arm] for arm in ARMS[: ARMS.index(expected)])
+
+
+def per_dataset(values: dict[analyze.Arm, list[float]]) -> Any:
+    """Scores of 0.5 everywhere, plus the given amounts per dataset for the arms named."""
+    return lambda name, policy, epochs: (
+        0.5 + values.get((policy, epochs), [0.0] * 7)[analyze.DATASETS.index(name)]
+    )
+
+
+def test_the_defaults_are_never_an_arm_that_another_arm_beats() -> None:
+    # same_class untrained is ahead of all_cases on three datasets and behind on one, which is
+    # not enough to be preferred. Trained for 20 epochs it is ahead on all seven. A rule that
+    # settles the level of each policy first stops at all_cases, which an arm beats everywhere.
+    scores = scores_from(
+        per_dataset(
+            {
+                ("same_class", 0): [0.07, 0.07, 0.07, -0.02, 0, 0, 0],
+                ("same_class", 20): [0.05] * 7,
+            }
         )
-        assert comparison.macro == pytest.approx(levels[larger] - levels[smaller])
-
-
-def test_a_level_is_not_skipped_because_the_best_one_fails_to_beat_it() -> None:
-    # 1 epoch beats 0 on three datasets. 20 epochs has the highest mean, but against 0 it wins
-    # on three and loses on one: not preferred. The level is 1 all the same, not 0.
-    def value(name: str, policy: str, epochs: int) -> float:
-        i = analyze.DATASETS.index(name)
-        if epochs == 0:
-            return 0.5
-        if epochs == 20:
-            return 0.5 + (0.2 if i < 3 else -0.05 if i == 3 else 0.0)
-        return 0.5 + (0.05 if i < 3 else 0.0)
-
-    comparisons = analyze.compare_levels(scores_from(value), "all_cases")
-    assert comparisons[1, 0].preferred == "1 epoch"
-    assert (comparisons[20, 0].wins_a, comparisons[20, 0].wins_b) == (3, 1)
-    assert comparisons[20, 0].preferred is None
-    assert analyze.level_of(comparisons) == 1
-
-
-def test_the_policies_are_compared_at_their_own_levels() -> None:
-    # all_cases is best untrained (0.60); same_class is better at every trained level and worse
-    # untrained. On the average of the levels same_class is ahead, yet no arm beats all_cases
-    # untrained, so the defaults must be all_cases and 0.
-    all_cases = {0: 0.60, 1: 0.40, 5: 0.40, 20: 0.40}
-    same_class = {0: 0.55, 1: 0.45, 5: 0.45, 20: 0.45}
-    decision = analyze.decide(scores_from(by_level(all_cases, same_class)))
-    assert decision.levels == {"all_cases": 0, "same_class": 0}
-    assert decision.policies.macro == pytest.approx(-0.05)
-    assert decision.policies.preferred == "all_cases"
-    assert (decision.policy, decision.epochs) == ("all_cases", 0)
-
-    # Each policy with a level of its own: same_class needs 5 epochs and is then well ahead.
-    all_cases = {0: 0.50, 1: 0.50, 5: 0.50, 20: 0.50}
-    same_class = {0: 0.30, 1: 0.40, 5: 0.60, 20: 0.60}
-    decision = analyze.decide(scores_from(by_level(all_cases, same_class)))
-    assert decision.levels == {"all_cases": 0, "same_class": 5}
-    assert decision.policies.macro == pytest.approx(0.10)
-    assert (decision.policy, decision.epochs) == ("same_class", 5)
-
-
-def test_all_cases_stays_unless_same_class_is_preferred() -> None:
-    equal = analyze.decide(scores_from(by_level({0: 0.5, 1: 0.6, 5: 0.6, 20: 0.6})))
-    assert (equal.policy, equal.epochs, equal.policies.preferred) == ("all_cases", 1, None)
-
-    # Better on two datasets only: unresolved over the datasets, so the default stays.
-    def partly(name: str, policy: str, epochs: int) -> float:
-        return 0.5 + 0.2 * (policy == "same_class" and name in ("adult", "skin"))
-
-    decision = analyze.decide(scores_from(partly))
-    assert (decision.policy, decision.policies.wins_a, decision.policies.preferred) == (
-        "all_cases",
-        2,
-        None,
     )
-    # Ahead by less than what counts.
-    slightly = analyze.decide(
-        scores_from(lambda name, policy, epochs: 0.5 + 0.009 * (policy == "same_class"))
+    decision = analyze.decide(scores)
+    untrained = decision.comparisons[("all_cases", 0), ("same_class", 0)]
+    assert (untrained.wins_a, untrained.wins_b, untrained.preferred) == (1, 3, None)
+    for level in analyze.EPOCHS:
+        assert decision.dominated_by["all_cases", level] == [("same_class", 20)]
+    # Of the two arms that nothing is preferred to, the one with fewer epochs.
+    assert decision.dominated_by["same_class", 0] == decision.dominated_by["same_class", 20] == []
+    assert decision.arm == ("same_class", 0)
+
+
+def test_whatever_the_scores_nothing_is_preferred_to_the_defaults() -> None:
+    rng = np.random.default_rng(11)
+    chosen = set()
+    for _ in range(300):
+        amounts = {arm: list(rng.choice([-0.06, -0.02, 0.0, 0.02, 0.06], size=7)) for arm in ARMS}
+        decision = analyze.decide(scores_from(per_dataset(amounts)))
+        assert decision.dominated_by[decision.arm] == []
+        assert all(decision.dominated_by[arm] for arm in ARMS[: ARMS.index(decision.arm)])
+        best = max(ARMS, key=lambda arm: sum(amounts[arm]))
+        assert decision.dominated_by[best] == []  # the arm with the highest mean never is
+        chosen.add(decision.arm)
+    assert len(chosen) > 3  # the made-up scores do lead to different defaults
+
+
+def test_an_arm_is_dominated_by_smaller_levels_as_well_as_larger_ones() -> None:
+    # 0 epochs is preferred to 1 epoch, 20 epochs to 0, and 20 against 1 is unresolved. Then 0
+    # and 1 are both dominated, and the defaults are neither.
+    zero_minus_one = np.array([0.02, 0.02, 0.02, 0.02, -0.04, -0.04, 0.10])
+    twenty_minus_zero = np.array([-0.04, -0.04, 0.02, 0.02, 0.02, 0.02, 0.10])
+    values = {
+        ("all_cases", 1): list(-zero_minus_one),
+        ("all_cases", 5): list(-zero_minus_one),
+        ("all_cases", 20): list(twenty_minus_zero),
+        **{("same_class", level): [-0.3] * 7 for level in analyze.EPOCHS},
+    }
+    decision = analyze.decide(scores_from(per_dataset(values)))
+    assert (
+        decision.comparisons[("all_cases", 0), ("all_cases", 1)].preferred == "all_cases, 0 epochs"
     )
-    assert (slightly.policy, slightly.policies.preferred) == ("all_cases", None)
+    assert (
+        decision.comparisons[("all_cases", 0), ("all_cases", 20)].preferred
+        == "all_cases, 20 epochs"
+    )
+    assert decision.comparisons[("all_cases", 1), ("all_cases", 20)].preferred is None
+    assert decision.dominated_by["all_cases", 1] == [("all_cases", 0)]
+    assert decision.arm == ("all_cases", 20)
 
 
 def test_the_decision_reads_its_means_in_the_decision_set_only() -> None:
@@ -579,31 +743,107 @@ def test_the_decision_reads_its_means_in_the_decision_set_only() -> None:
     decision_set = by_level({0: 0.3, 1: 0.6, 5: 0.6, 20: 0.6}, {0: 0.3, 1: 0.7, 5: 0.7, 20: 0.7})
     noise_set = by_level({0: 0.9, 1: 0.2, 5: 0.2, 20: 0.2}, {0: 0.1, 1: 0.0, 5: 0.0, 20: 0.0})
     decision = analyze.decide(scores_from(decision_set, noise_set))
-    assert decision.levels == {"all_cases": 1, "same_class": 1}
-    assert decision.policies.macro == pytest.approx(0.1)
-    assert (decision.policy, decision.epochs) == ("same_class", 1)
+    assert decision.arm == ("same_class", 1)
+    comparison = decision.comparisons[("all_cases", 1), ("same_class", 1)]
+    assert comparison.macro == pytest.approx(-0.1)
     # And sigma in the noise set only: the decision set is spread by 0.12, the noise set by
-    # 0.02 at most, which is what the comparison reports.
-    assert decision.policies.datasets["adult"].sigma == pytest.approx(
-        float(np.std(np.array([0.004, -0.004] * 10) * 5, ddof=1))
-    )
+    # far less, which is what the comparison reports (the two arms differ by a factor of 5).
+    assert comparison.datasets["adult"].sigma == pytest.approx(float(np.std(JITTER * 5, ddof=1)))
 
 
-def test_the_report_states_the_decisions_and_marks_what_is_not_a_result() -> None:
-    def tp(set_name: str, name: str, seed: int, policy: str, epochs: int) -> int:
-        return 80 + (epochs > 0) * 10 + seed % 3
+def study_lines() -> list[dict[str, Any]]:
+    """Lines of a made-up complete run in which the two orders and the two sets disagree.
 
-    random = analyze.repetitions(lines_for(tp), "random")
-    by_file = analyze.repetitions(lines_for(lambda *_: 70, order="file"), "file")
+    Random orders, decision set: same_class is far ahead once trained. Order of the file:
+    all_cases is far ahead. Noise set: every arm alike.
+    """
+
+    def random_order(set_name: str, name: str, seed: int, policy: str, epochs: int) -> int:
+        if set_name == "noise":
+            return 70 + seed % 2
+        return 60 + 30 * (policy == "same_class" and epochs > 0) + seed % 2
+
+    def file_order(set_name: str, name: str, seed: int, policy: str, epochs: int) -> int:
+        return 50 + 40 * (policy == "all_cases") + seed % 2
+
+    return lines_for(random_order) + lines_for(file_order, order="file")
+
+
+def test_the_report_states_the_decision_and_marks_what_is_not_a_result() -> None:
+    lines = study_lines()
+    by_order = {order: analyze.repetitions(lines, order) for order in analyze.ORDERS}
     run_info = {"commit": "abc", "hcbr": "0", "seconds": 1, "extension_sha256": "f" * 64}
-    text = analyze.report({"random": random, "file": by_file}, run_info, complete=True)
-    assert "1 epoch under `all_cases`; 1 epoch under `same_class`." in text
-    assert "Neither policy, each at its level, is preferred to the other" in text
-    assert '**Defaults: `support_policy="all_cases"`, `epochs=1`.**' in text
+    text = analyze.report(by_order, run_info, complete=True)
+    assert '**Defaults: `support_policy="same_class"`, `epochs=1`.**' in text
+    assert (
+        "the first: `same_class, 1 epoch`; `same_class, 5 epochs`; `same_class, 20 epochs`." in text
+    )
     assert "1 epochs" not in text
     assert "not a result" not in text
-    # One line per dataset in: the policy comparison, 6 level comparisons per policy, the
-    # policies at 4 levels and on average, two tables per arm, two tables for the file order.
-    assert text.count("| adult |") == 1 + 12 + 5 + 2 + 2
-    marked = analyze.report({"random": random, "file": by_file}, run_info, complete=False)
+    # 28 pairs; the defaults against the 7 other arms, the policies at the 4 levels, two tables
+    # of the arms and two for the order of the file: one line per dataset in each.
+    assert text.count("\n| all_cases, ") + text.count("\n| same_class, ") == 28
+    assert text.count("| adult |") == 7 + 4 + 2 + 2
+
+    def cell(heading: str, row: str, column: int) -> str:
+        section = text[text.index(heading) :]
+        line = next(line for line in section.splitlines() if line.startswith(f"| {row} |"))
+        return line.split("|")[column + 1].strip()
+
+    low, high = analyze.mcc(60, 0, 40, 100), analyze.mcc(90, 0, 10, 100)
+    spread = (analyze.mcc(61, 0, 39, 100) - low) / 2
+    # The tables of the arms hold the decision set (0.60 or 0.90 of the positives found), not
+    # the noise set (0.70 everywhere), and the random orders, not the order of the file.
+    assert cell("## MCC of each arm", "heart", 1).startswith(f"{low + spread:.4f} (")
+    assert cell("## MCC of each arm", "heart", 6).startswith(
+        f"{high + (analyze.mcc(91, 0, 9, 100) - high) / 2:.4f} ("
+    )
+    assert cell("## Accuracy of each arm", "heart", 1).startswith("0.8025 (")
+    assert cell("### MCC of each arm, order of the file", "heart", 1).startswith(
+        f"{(analyze.mcc(90, 0, 10, 100) + analyze.mcc(91, 0, 9, 100)) / 2:.4f} ("
+    )
+    # Signs: file minus random is positive for all_cases untrained (0.90 against 0.60)...
+    assert cell("### MCC in the order of the file minus", "heart", 1).startswith("+0.2")
+    assert cell("### MCC in the order of the file minus", "heart", 6).startswith("-0.3")
+    # ...and "A minus B" is all_cases minus same_class: negative once trained, as the heading says.
+    assert "| dataset | all_cases, 1 epoch minus same_class, 1 epoch |" in text
+    assert cell("## The two policies at the same level\n\n### 0 epochs", "heart", 1) == "+0.0000"
+    assert cell("### 1 epoch\n", "heart", 1).startswith("-0.2")
+    assert cell("### 1 epoch\n", "heart", 4) == "yes, same_class, 1 epoch"
+    marked = analyze.report(by_order, run_info, complete=False)
     assert "**This is not a result.**" in marked
+
+
+def test_the_analysis_command_on_a_complete_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = study_lines()
+    monkeypatch.setattr(analyze, "manifest_cases", lambda: CASES)
+
+    def write(run_info: dict[str, Any], content: list[dict[str, Any]] = lines) -> None:
+        (tmp_path / "run.json").write_text(json.dumps(run_info))
+        with (tmp_path / "folds.csv").open("w") as stream:
+            stream.write(",".join(run.FIELDS) + "\n")
+            stream.writelines(",".join(str(line[f]) for f in run.FIELDS) + "\n" for line in content)
+
+    info = {"scale": "full", "uncommitted_changes": False, "commit": "abc"}
+    output = tmp_path / "report.md"
+    arguments = ["--results", str(tmp_path), "--output", str(output)]
+    write(info)
+    assert analyze.main(arguments) == 0
+    text = output.read_text()
+    # The decision is taken on the lines of the random orders, not on those of the file order.
+    assert '**Defaults: `support_policy="same_class"`, `epochs=1`.**' in text
+    assert f"from `{tmp_path.name}/folds.csv`" in text
+    assert "not a result" not in text
+
+    output.unlink()
+    for changed in (True, None):
+        write(info | {"uncommitted_changes": changed})
+        assert analyze.main(arguments) == 1
+        assert "not made from a tree without uncommitted changes" in capsys.readouterr().err
+    monkeypatch.setattr(analyze, "manifest_cases", lambda: CASES | {"skin": 245057})
+    write(info)
+    assert analyze.main(arguments) == 1
+    assert "is not a fold of skin" in capsys.readouterr().err
+    assert not output.exists()

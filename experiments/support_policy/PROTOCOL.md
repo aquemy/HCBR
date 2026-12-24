@@ -1,8 +1,8 @@
 # Protocol: which support policy and how many epochs by default
 
 Written and committed before any run of `run.py` with the seeds named below. The first version
-is commit `e2717a5`; it was amended once, after the independent review of the code and before
-any such run. [Amendments](#amendments), at the end, says what changed and why.
+is commit `e2717a5`; it was amended twice, after each of two rounds of independent review of the
+code and before any such run. [Amendments](#amendments), at the end, says what changed and why.
 
 ## Question
 
@@ -67,7 +67,9 @@ folds drawn with seeds that are not those of this protocol):
 
 Eight arms: support policy in {`all_cases`, `same_class`} times epochs in {0, 1, 5, 20}.
 Everything else is the default of `HCBRClassifier` at the commit of the run: cases visited in the
-order they are given, decision rule with all thresholds at 0, `random_state=0`.
+order they are given, decision rule with all thresholds at 0, `random_state=0`. (No file of the
+library, of the package or of the data tool differs between the first version of this protocol
+and its amendments.)
 
 ## Procedure
 
@@ -97,8 +99,10 @@ order they are given, decision rule with all thresholds at 0, `random_state=0`.
   which is 44,800 fits. `run.py --quick` exists to test the code path: it runs on made-up tables,
   never on a dataset, with seeds of its own. Its output is marked as such and is never reported.
 - **Provenance.** The run is made from a commit with no uncommitted change, with the extension
-  compiled from that commit; the commit and the SHA-256 of the compiled extension are recorded
-  with the results.
+  compiled from that commit. The runner checks the tree when it starts and again when the last
+  fit is done, before it writes anything, and the analysis refuses a run whose tree changed. The
+  commit and the SHA-256 of the compiled extension are recorded with the results; that the
+  extension was compiled from that commit is recorded by hand, not checked by the runner.
 
 ## Comparisons
 
@@ -125,26 +129,30 @@ neither is preferred.
 
 ## Decision
 
-1. **Epochs, for each policy.** Under a policy, a level is *dominated* when some larger level is
-   preferred to it. The level of the policy is the smallest level that is not dominated (the
-   largest level never is). Fewer epochs are chosen at equal merit because training has no
-   convergence guarantee.
-2. **Policy.** `same_class` at its level is compared with `all_cases` at its level. If
-   `same_class` is preferred, the defaults are `same_class` and its level. In every other case
-   they are `all_cases` and its level: `all_cases` is the form the paper's worked example and
-   matrix form describe, and it was the provisional default before this study. Whether
-   `all_cases` is itself preferred, or the comparison is unresolved, is reported either way.
+All 28 pairs of arms are compared. An arm is *dominated* when some other arm is preferred to it.
 
-The comparison of every pair of levels under each policy, and of the two policies at each level
-and on the average of the four levels, is reported in full, whatever the outcome.
+"Preferred" requires a mean advantage of at least 0.01 over the seven datasets, so it cannot run
+in a circle, and the arm with the highest mean is never dominated: at least one arm is not.
+
+The defaults are the first arm that is not dominated, in this order: `all_cases` with 0, 1, 5
+and 20 epochs, then `same_class` with 0, 1, 5 and 20 epochs.
+
+The order says what is chosen at equal merit. `all_cases` comes first because it is the form the
+paper's worked example and matrix form describe, and it was the provisional default before this
+study. Fewer epochs come first because training has no convergence guarantee. So `same_class`
+becomes the default only if every `all_cases` arm is dominated.
+
+By construction no arm is preferred to the defaults. All 28 comparisons are reported, whatever
+the outcome.
 
 ## What will be reported
 
 - For each dataset and arm: mean MCC and mean accuracy over the decision set, with the standard
   deviation over its repetitions, for the random orders and for the order of the file.
-- For each comparison: `mean`, `sigma`, `z` and whether it is resolved, per dataset; `W_A`,
-  `W_B` and `macro`.
-- The two decisions and the rule that produced each.
+- For each of the 28 pairs: `W_A`, `W_B`, `macro` and which arm is preferred, if any. For each
+  pair that includes the defaults, and for the two policies at each level: `mean`, `sigma`, `z`
+  and whether it is resolved, per dataset.
+- The defaults and the arms that are not dominated.
 - Any deviation from this protocol, with its reason.
 
 A null or negative outcome is reported as such. The MCC of the chosen defaults is not an
@@ -174,10 +182,12 @@ What changed, and why:
    training by far more than the folds do: on mushrooms, by about 0.18 MCC against a fold-to-fold
    `sigma` of about 0.001. A default chosen that way would have been a property of how seven
    files happen to be sorted. The order of the file is still run and reported.
-2. **Epochs are chosen under each policy, and the policies are compared at their own levels.**
+2. *(Replaced by the second amendment.)* **Epochs are chosen under each policy, and the policies
+   are compared at their own levels.**
    The first version chose the policy on the average of the four levels, then the epochs under
    it, and could return a pair that another arm beats on every dataset.
-3. **The level of a policy is the smallest level that no larger level is preferred to.** The
+3. *(Replaced by the second amendment.)* **The level of a policy is the smallest level that no
+   larger level is preferred to.** The
    first version compared each level with the best one only; since "preferred" is not
    transitive, it could return 0 epochs when 1 epoch was preferred to 0.
 4. **`--quick` runs on made-up tables.** It ran on up to 400 cases of each dataset, which is all
@@ -190,15 +200,42 @@ top:
 
 - The output of one `--quick` run of the first version (seeds 9000, 9001, 9100, 9101; all of
   heart, 400 cases of each other dataset, order of the file) was on disk. Its author read the
-  first four lines of the report, which hold no number; the reviewer may have read all of it.
+  first four lines of the report, which hold no number. The reviewer read its first 80 lines: the
+  two decisions of that run, and the comparison of the two policies on the average of the levels
+  and at 0, 1 and 5 epochs, which show directions.
 - The reviewer's own runs on the seven datasets, with fold seeds 5000 to 5007 and order seeds
   6000 to 6005. What was reported from them, and so known when this amendment was written: the
   size of the shift between the order of the file and random orders for the trained levels
   against 0 epochs (largest per dataset: mushrooms 0.18, heart 0.061, skin 0.039, phishing
   0.032, splice 0.021, breast 0.014, adult 0.008), in how many random orders the sign of that
   difference is reversed, that the comparison of the two policies shifts by at most 0.008, and
-  the fold-to-fold `sigma` of some differences. Which arm is ahead was not reported.
+  the fold-to-fold `sigma` of some differences, and that 5 and 20 epochs give different results
+  on every dataset. Which arm is ahead was not reported.
 
 So the rule above was rewritten knowing that training is sensitive to order and roughly how
 much, and not knowing the direction of any comparison under random orders.
 
+### After the second review of the code, before any run
+
+The reviewer found the code faithful to the amended protocol, and two faults left: one in the
+rule, one in the runner. Again no run with the seeds of this protocol had been made.
+
+1. **The defaults are the first arm, in a fixed order, that no other arm is preferred to.** The
+   rule of the first amendment chose a level for each policy and then compared the policies at
+   those levels. It could still return defaults that another arm beats on every dataset (a
+   policy whose level was settled at 0 epochs could have won at 20), and its level rule looked
+   only at larger levels, so it could return a level that a smaller one was preferred to.
+   Comparing all pairs and taking an arm that nothing is preferred to removes both.
+2. **The state of the tree is read before the results are written.** The runner of the first
+   amendment wrote its results into the tree and then looked whether the tree was clean, so
+   every run would have been recorded as made with uncommitted changes.
+3. **The analysis checks, for the full run, that each repetition holds out as many cases as the
+   manifest says the dataset has**, so lines made from other tables cannot pass for it.
+4. Tests: the faults the reviewer could still introduce without failing a test (among them the
+   two training orders exchanged, in the runner or in the analysis) now fail one.
+
+What had been seen in addition: the reviewer ran folds with seeds 5000 and 5001 on the datasets
+to check that the two orders are what their names say, and reported no comparison of arms from
+them. The rule of item 1 was proposed by the reviewer, who had read the part of the `--quick`
+output described above (all of heart and 400 cases of each other dataset, in the order of the
+file); the author, who chose it over the alternative the reviewer also offered, had not.

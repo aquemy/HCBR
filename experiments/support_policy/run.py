@@ -171,10 +171,10 @@ def repetition(name: str, set_name: str, seed: int, scale: str) -> list[dict[str
     return lines
 
 
-def _git(*arguments: str) -> str:
+def _git(*arguments: str, directory: Path = HERE) -> str:
     done = subprocess.run(
         ["git", *arguments],
-        cwd=HERE,
+        cwd=directory,
         capture_output=True,
         text=True,
         check=False,
@@ -182,18 +182,22 @@ def _git(*arguments: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else "unknown"
 
 
-def uncommitted_changes() -> bool:
+def uncommitted_changes(directory: Path = HERE) -> bool:
     """Say whether the tree differs from its commit: a changed file, or one git does not know."""
-    return bool(_git("status", "--porcelain"))
+    return bool(_git("status", "--porcelain", directory=directory))
 
 
-def provenance(scale: str, seconds: float) -> dict[str, Any]:
-    """Say what produced the lines: sources, versions, machine, protocol constants."""
+def provenance(scale: str, seconds: float, changed: bool) -> dict[str, Any]:
+    """Say what produced the lines: sources, versions, machine, protocol constants.
+
+    ``changed``: whether the tree had uncommitted changes when the run started or when its last
+    fit was done, as seen before anything was written.
+    """
     manifest = fetch_data.read_manifest()
     return {
         "scale": scale,
         "commit": _git("rev-parse", "HEAD"),
-        "uncommitted_changes": uncommitted_changes(),
+        "uncommitted_changes": changed,
         "hcbr": hcbr.__version__,
         "extension_sha256": hashlib.sha256(Path(_core.__file__).read_bytes()).hexdigest(),
         "python": platform.python_version(),
@@ -220,6 +224,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=None, help="directory for the two files")
     options = parser.parse_args(arguments)
 
+    changed = uncommitted_changes()
     scale = "quick" if options.quick else "full"
     seeds = QUICK_SEEDS if options.quick else SEEDS
     output = options.output or HERE / ("results-quick" if options.quick else "results")
@@ -232,7 +237,7 @@ def main(arguments: list[str] | None = None) -> int:
         if (output / "folds.csv").exists():
             print(f"run: {output / 'folds.csv'} is there; a run is not made twice", file=sys.stderr)
             return 1
-        if uncommitted_changes():
+        if changed:
             print("run: the tree has uncommitted changes; commit them first", file=sys.stderr)
             return 1
 
@@ -244,6 +249,7 @@ def main(arguments: list[str] | None = None) -> int:
                 lines += repetition(name, set_name, seed, scale)
         print(f"{name}: done after {time.perf_counter() - started:.0f} s", flush=True)
     seconds = time.perf_counter() - started
+    changed = changed or uncommitted_changes()  # before the results themselves are in the tree
 
     output.mkdir(parents=True, exist_ok=True)
     with (output / "folds.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -251,7 +257,7 @@ def main(arguments: list[str] | None = None) -> int:
         writer.writeheader()
         writer.writerows(lines)
     with (output / "run.json").open("w", encoding="utf-8") as stream:
-        json.dump(provenance(scale, seconds), stream, indent=2)
+        json.dump(provenance(scale, seconds, changed), stream, indent=2)
         stream.write("\n")
     print(f"{len(lines)} lines in {seconds:.0f} s -> {output / 'folds.csv'}")
     return 0

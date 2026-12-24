@@ -15,6 +15,7 @@ import csv
 import json
 import math
 import sys
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,8 @@ SMALLEST_USEFUL = 0.01
 WINS_MARGIN = 3
 
 Arm = tuple[str, int]
+#: The arms, in the order that says which is chosen at equal merit.
+ARMS: tuple[Arm, ...] = tuple((policy, epochs) for policy in POLICIES for epochs in EPOCHS)
 #: ``values[set][dataset][arm]`` is the value of each repetition, in the order of the seeds.
 Values = dict[str, dict[str, dict[Arm, npt.NDArray[np.float64]]]]
 
@@ -59,6 +62,13 @@ def accuracy(tp: int, fp: int, fn: int, tn: int) -> float:
     return (tp + tn) / (tp + fp + fn + tn)
 
 
+def manifest_cases() -> dict[str, int]:
+    """Return the number of cases the manifest gives for each dataset."""
+    with (HERE.parents[1] / "data" / "manifest.toml").open("rb") as stream:
+        datasets = tomllib.load(stream)["datasets"]
+    return {name: int(datasets[name]["cases"]) for name in DATASETS}
+
+
 def read_folds(path: Path) -> list[dict[str, Any]]:
     """Read the lines ``run.py`` wrote, with numbers as numbers."""
     with path.open(newline="", encoding="utf-8") as stream:
@@ -73,16 +83,19 @@ def repetitions(
     lines: list[dict[str, Any]],
     order: str,
     seeds: dict[str, tuple[int, ...]] | None = SEEDS,
+    cases: dict[str, int] | None = None,
 ) -> tuple[Values, Values]:
     """Return the MCC and the accuracy of each repetition of one order: the mean over its folds.
 
     With ``seeds``, raise :class:`StudyError` unless the lines of that order are exactly one
     line per dataset, seed of each set, fold and arm of the protocol. With None, take the seeds
-    that are there, which must be two per set at least.
+    that are there, which must be two per set at least. With ``cases``, also raise unless
+    every repetition holds out that many cases of its dataset, each fold training on the rest.
     """
     if {line["order"] for line in lines} - set(ORDERS):
         raise StudyError("a line has an order that is not one of the protocol")
     folds: dict[tuple[str, str, int, str, int], dict[int, tuple[float, float]]] = defaultdict(dict)
+    held_out: dict[tuple[str, str, int, str, int], int] = defaultdict(int)
     for line in lines:
         if line["order"] != order:
             continue
@@ -92,6 +105,9 @@ def repetitions(
         counts = (line["tp"], line["fp"], line["fn"], line["tn"])
         if sum(counts) != line["n_test"]:
             raise StudyError(f"the counts of {key} fold {line['fold']} do not add up")
+        if cases is not None and line["n_train"] + line["n_test"] != cases[line["dataset"]]:
+            raise StudyError(f"{key} fold {line['fold']} is not a fold of {line['dataset']}")
+        held_out[key] += line["n_test"]
         folds[key][line["fold"]] = (mcc(*counts), accuracy(*counts))
 
     if seeds is None:
@@ -118,6 +134,8 @@ def repetitions(
     for key, by_fold in folds.items():
         if sorted(by_fold) != list(range(N_SPLITS)):
             raise StudyError(f"{key} has folds {sorted(by_fold)}")
+        if cases is not None and held_out[key] != cases[key[1]]:
+            raise StudyError(f"{key} holds out {held_out[key]} cases, not {cases[key[1]]}")
 
     scores: Values = {}
     accuracies: Values = {}
@@ -218,60 +236,45 @@ def epochs_label(epochs: int) -> str:
     return f"{epochs} epoch" if epochs == 1 else f"{epochs} epochs"
 
 
-def compare_levels(scores: Values, policy: str) -> dict[tuple[int, int], Comparison]:
-    """Compare every larger level with every smaller one under a policy: (larger, smaller)."""
-    return {
-        (larger, smaller): compare_arms(
-            scores,
-            [(policy, larger)],
-            [(policy, smaller)],
-            epochs_label(larger),
-            epochs_label(smaller),
-        )
-        for smaller in EPOCHS
-        for larger in EPOCHS
-        if larger > smaller
-    }
-
-
-def level_of(comparisons: dict[tuple[int, int], Comparison]) -> int:
-    """Step 1 of the protocol: the smallest level that no larger level is preferred to."""
-    for level in EPOCHS:
-        dominated = any(
-            comparison.preferred == epochs_label(larger)
-            for (larger, smaller), comparison in comparisons.items()
-            if smaller == level
-        )
-        if not dominated:
-            return level
-    raise AssertionError("unreachable: no level is larger than the largest")
+def arm_label(arm: Arm) -> str:
+    """Name an arm: ``all_cases, 1 epoch``."""
+    return f"{arm[0]}, {epochs_label(arm[1])}"
 
 
 @dataclass(frozen=True)
 class Decision:
-    """The two defaults and what they were decided on."""
+    """The defaults and what they were decided on."""
 
     policy: str
     epochs: int
-    levels: dict[str, int]  #: the level of each policy
-    level_comparisons: dict[str, dict[tuple[int, int], Comparison]]
-    policies: Comparison  #: ``same_class`` at its level against ``all_cases`` at its level
+    #: Every pair of arms (first, second), the first before the second in :data:`ARMS`.
+    comparisons: dict[tuple[Arm, Arm], Comparison]
+    #: For each arm, the arms that are preferred to it.
+    dominated_by: dict[Arm, list[Arm]]
+
+    @property
+    def arm(self) -> Arm:
+        """The arm of the defaults."""
+        return (self.policy, self.epochs)
 
 
 def decide(scores: Values) -> Decision:
-    """Apply the decision of the protocol."""
-    level_comparisons = {policy: compare_levels(scores, policy) for policy in POLICIES}
-    levels = {policy: level_of(level_comparisons[policy]) for policy in POLICIES}
-    policies = compare_arms(
-        scores,
-        [("same_class", levels["same_class"])],
-        [("all_cases", levels["all_cases"])],
-        "same_class",
-        "all_cases",
-    )
-    # Step 2: ``same_class`` only if it is preferred; ``all_cases`` in every other case.
-    policy = "same_class" if policies.preferred == "same_class" else "all_cases"
-    return Decision(policy, levels[policy], levels, level_comparisons, policies)
+    """Apply the decision of the protocol: the first arm that no other arm is preferred to."""
+    comparisons = {
+        (a, b): compare_arms(scores, [a], [b], arm_label(a), arm_label(b))
+        for i, a in enumerate(ARMS)
+        for b in ARMS[i + 1 :]
+    }
+    dominated_by: dict[Arm, list[Arm]] = {arm: [] for arm in ARMS}
+    for (a, b), comparison in comparisons.items():
+        if comparison.preferred == arm_label(a):
+            dominated_by[b].append(a)
+        elif comparison.preferred == arm_label(b):
+            dominated_by[a].append(b)
+    for arm in ARMS:
+        if not dominated_by[arm]:
+            return Decision(arm[0], arm[1], comparisons, dominated_by)
+    raise AssertionError("unreachable: the arm with the highest mean is never dominated")
 
 
 def _number(value: float) -> str:
@@ -328,9 +331,10 @@ def report(
     complete: bool,
     source: str = "results/folds.csv",
 ) -> str:
-    """Write the report: the two decisions, the comparisons behind them and the tables."""
+    """Write the report: the defaults, the comparisons behind them and the tables."""
     scores, accuracies = by_order["random"]
     decision = decide(scores)
+    free = [arm for arm in ARMS if not decision.dominated_by[arm]]
     repetitions_per_set = len(next(iter(scores["decision"][DATASETS[0]].values())))
     out = ["# Results: support policy and number of epochs", ""]
     if not complete:
@@ -339,12 +343,6 @@ def report(
             "> and only shows that the code works. Nothing below may be quoted.",
             "",
         ]
-    verdict = {
-        "same_class": "`same_class` at its level is preferred to `all_cases` at its level.",
-        "all_cases": "`all_cases` at its level is preferred to `same_class` at its level.",
-        None: "Neither policy, each at its level, is preferred to the other, and the protocol "
-        "keeps `all_cases` in that case.",
-    }[decision.policies.preferred]
     out += [
         f"Written by `analyze.py` from `{source}`; nothing here is edited by hand. The question,",
         "the procedure and the rule applied below are in [PROTOCOL.md](PROTOCOL.md), which was",
@@ -360,53 +358,41 @@ def report(
         "Unless a heading says otherwise, the training cases of a fold are in a random order,",
         "drawn anew for each fold of each repetition.",
         "",
-        "## Decisions",
-        "",
-        "1. **Epochs, for each policy.** The smallest level that no larger level is preferred to: "
-        + "; ".join(
-            f"{epochs_label(decision.levels[policy])} under `{policy}`" for policy in POLICIES
-        )
-        + ".",
-        f"2. **Policy.** {verdict}",
+        "## Decision",
         "",
         f'**Defaults: `support_policy="{decision.policy}"`, `epochs={decision.epochs}`.**',
+        "",
+        "Arms that no other arm is preferred to, in the order of the protocol; the defaults are",
+        "the first: " + "; ".join(f"`{arm_label(arm)}`" for arm in free) + ".",
         "",
         "The MCC of these defaults is not an estimate of performance on new data: the defaults",
         "were chosen on these folds.",
         "",
-        "## The two policies, each at its level",
+        "## Every pair of arms",
         "",
-        f"`same_class` with {epochs_label(decision.levels['same_class'])} against `all_cases` "
-        f"with {epochs_label(decision.levels['all_cases'])}.",
+        "Differences are A minus B in MCC. `resolved` counts the datasets on which the",
+        "difference is resolved in favour of each arm.",
         "",
-        *_comparison_table(decision.policies),
+        "| A | B | resolved for A | resolved for B | mean difference | preferred |",
+        "|---|---|---:|---:|---:|---|",
     ]
-    for policy in POLICIES:
-        out += [f"## Epochs under `{policy}`: every larger level against every smaller one", ""]
-        for comparison in decision.level_comparisons[policy].values():
+    out += [
+        f"| {c.a} | {c.b} | {c.wins_a} | {c.wins_b} | {_number(c.macro)} | "
+        f"{c.preferred or 'neither'} |"
+        for c in decision.comparisons.values()
+    ]
+    out += ["", "## The defaults against each other arm", ""]
+    for pair, comparison in decision.comparisons.items():
+        if decision.arm in pair:
             out += [
                 f"### {comparison.a} against {comparison.b}",
                 "",
                 *_comparison_table(comparison),
             ]
-    out += ["## The two policies at the same level, for the record", ""]
+    out += ["## The two policies at the same level", ""]
     for level in EPOCHS:
-        out += [f"### {epochs_label(level)}", ""]
-        out += _comparison_table(
-            compare_arms(
-                scores, [("same_class", level)], [("all_cases", level)], "same_class", "all_cases"
-            )
-        )
-    out += ["### Average of the four levels", ""]
-    out += _comparison_table(
-        compare_arms(
-            scores,
-            [("same_class", level) for level in EPOCHS],
-            [("all_cases", level) for level in EPOCHS],
-            "same_class",
-            "all_cases",
-        )
-    )
+        comparison = decision.comparisons[("all_cases", level), ("same_class", level)]
+        out += [f"### {epochs_label(level)}", "", *_comparison_table(comparison)]
     for title, values in (("MCC", scores), ("Accuracy", accuracies)):
         out += [
             f"## {title} of each arm",
@@ -465,8 +451,11 @@ def main(arguments: list[str] | None = None) -> int:
         complete = run.get("scale") == "full" and all(line["scale"] == "full" for line in lines)
         if not complete and not options.allow_incomplete:
             raise StudyError("these lines are not marked as the full run of the protocol")
+        if complete and run.get("uncommitted_changes") is not False:
+            raise StudyError("the run was not made from a tree without uncommitted changes")
         seeds = SEEDS if complete else None
-        by_order = {order: repetitions(lines, order, seeds) for order in ORDERS}
+        cases = manifest_cases() if complete else None
+        by_order = {order: repetitions(lines, order, seeds, cases) for order in ORDERS}
     except (StudyError, OSError) as error:
         print(f"analyze: {error}", file=sys.stderr)
         return 1
