@@ -18,6 +18,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(HCBR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 option(HCBR_BUILD_CLI "Build the hcbr command" ${PROJECT_IS_TOP_LEVEL})
+option(HCBR_BUILD_PYTHON "Build the Python extension module (normally through pip)" OFF)
 option(HCBR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(HCBR_HARDENING "Enable the standard library's bounds and precondition checks" OFF)
 option(HCBR_COVERAGE "Instrument the build for coverage" OFF)
@@ -80,6 +81,12 @@ hcbr_set_strict_floating_point(hcbr)
 
 if(HCBR_BUILD_CLI)
   add_subdirectory(apps)
+endif()
+
+if(HCBR_BUILD_PYTHON)
+  # The extension is a shared object, so the library it links must be position-independent.
+  set_target_properties(hcbr PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  add_subdirectory(python)
 endif()
 
 if(HCBR_BUILD_TESTS)

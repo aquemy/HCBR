@@ -94,3 +94,62 @@ jobs:
         run: |
           cmake --preset tidy -DHCBR_CLANG_TIDY="clang-tidy-22;--warnings-as-errors=*"
           cmake --build --preset tidy
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: clang-tidy on the Python binding
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/tidy"
+          uv pip install --python "$RUNNER_TEMP/tidy/bin/python" "nanobind>=3.1,<4"
+          cmake -S . -B build/tidy-python -DCMAKE_BUILD_TYPE=Debug \
+            -DHCBR_BUILD_PYTHON=ON -DHCBR_BUILD_TESTS=OFF -DHCBR_BUILD_CLI=OFF \
+            -DHCBR_WARNINGS_AS_ERRORS=ON \
+            -DHCBR_CLANG_TIDY="clang-tidy-22;--warnings-as-errors=*" \
+            -DPython_EXECUTABLE="$RUNNER_TEMP/tidy/bin/python" \
+            -Dnanobind_DIR="$("$RUNNER_TEMP/tidy/bin/python" -m nanobind --cmake_dir)"
+          cmake --build build/tidy-python
+
+  python:
+    name: python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-26.04, python: "3.12" }
+          - { os: ubuntu-26.04, python: "3.14" }
+          - { os: macos-15, python: "3.13" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the extension and install the development tools
+        # The locked versions, and the binding compiled with warnings as errors.
+        run: >-
+          uv sync --locked --python ${{ matrix.python }} --group dev
+          -C cmake.define.HCBR_WARNINGS_AS_ERRORS=ON
+      - name: Format and lint
+        run: |
+          uv run --no-sync ruff format --check python
+          uv run --no-sync ruff check python
+      - name: Type check
+        run: uv run --no-sync mypy
+      - name: Test
+        run: uv run --no-sync pytest
+
+  python-package:
+    name: python / wheel on the oldest supported dependencies
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the source distribution, and the wheel from it
+        run: uv build --python 3.12
+      - name: The source distribution holds the build inputs and nothing else
+        run: |
+          tar -tzf dist/hcbr-*.tar.gz
+          test "$(tar -tzf dist/hcbr-*.tar.gz | wc -l)" -lt 80
+          test "$(stat -c %s dist/hcbr-*.tar.gz)" -lt 200000
+      - name: Test the wheel on the oldest supported dependencies
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/oldest"
+          uv pip install --python "$RUNNER_TEMP/oldest/bin/python" dist/hcbr-*.whl \
+            "numpy==2.0.*" "scipy==1.13.*" "scikit-learn==1.6.*" "pandas==2.2.*" pytest hypothesis
+          "$RUNNER_TEMP/oldest/bin/python" -m pytest python/tests
