@@ -347,6 +347,8 @@ def main(arguments: list[str] | None = None) -> int:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]), lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
+        described = {"scale": scale, "commit": _git("rev-parse", "HEAD"), "seed": TIMING_SEED}
+        (output / "timing.json").write_text(json.dumps(described, indent=1) + "\n", "utf-8")
         return 0
 
     commit = _git("rev-parse", "HEAD")
@@ -364,11 +366,11 @@ def main(arguments: list[str] | None = None) -> int:
 
     start = time.perf_counter()
     lines = run(scale, options.jobs)
-    described = {name: partition(name, scale) for name in names}
     seconds = time.perf_counter() - start
     # Read before anything is written: the results are themselves uncommitted files.
     changed = changed or uncommitted_changes() or _git("rev-parse", "HEAD") != commit
-    write(lines, output)
+    write(lines, output)  # before anything else that could fail
+    described = {name: partition(name, scale) for name in names}
     (output / "partition.json").write_text(json.dumps(described, indent=1) + "\n", encoding="utf-8")
     (output / "run.json").write_text(
         json.dumps(provenance(scale, seconds, changed, options.jobs, commit), indent=1) + "\n",

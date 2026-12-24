@@ -39,9 +39,13 @@ OTHER_BINS = (4, 64)
 #: What ``hcbr_cv`` chooses among, from the simplest: (intervals, epochs).
 HCBR_GRID = tuple((bins, epochs) for bins in (4, 16, 64) for epochs in (0, 1, 5))
 #: What the logistic regressions choose their penalty among, from the strongest.
-LR_GRID = (100.0, 10.0, 1.0, 0.1, 0.01)
-#: Folds a method cuts its training cases into to choose a setting or a cut.
+LR_GRID = (10000.0, 1000.0, 100.0, 10.0, 1.0, 0.1, 0.01)
+#: Folds a method cuts its training cases into to choose a setting.
 INNER_FOLDS = 3
+#: Folds a method cuts its training cases into to choose a cut. More than for a setting: the
+#: cut is applied to the scores of a fit on all the training cases, and the scores of a fit on
+#: fewer cases are on another scale, the more so the fewer.
+CUT_FOLDS = 10
 TREES = 100
 FOREST_TREES = 300
 RARE_CATEGORY = 10
@@ -121,6 +125,19 @@ def inner_folds(
 ) -> list[tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]]:
     """Cut training cases into the folds a method chooses a setting on."""
     folds = StratifiedKFold(n_splits=INNER_FOLDS, shuffle=True, random_state=seed)
+    return list(folds.split(np.zeros(len(labels)), labels))
+
+
+def cut_folds(labels: Labels, seed: int) -> list[tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]]:
+    """Cut training cases into the folds a method chooses a cut on.
+
+    ``CUT_FOLDS`` of them, or as many as the rarer class has cases when it has fewer, so that
+    every fold holds a case of each class; never fewer than two.
+    """
+    rarest = int(np.bincount(labels, minlength=2).min())
+    folds = StratifiedKFold(
+        n_splits=max(2, min(CUT_FOLDS, rarest)), shuffle=True, random_state=seed
+    )
     return list(folds.split(np.zeros(len(labels)), labels))
 
 
@@ -222,12 +239,12 @@ def _with_cut(
     """Answer class 1 above a cut chosen on the training cases.
 
     ``score_of(cases, labels, others)`` fits on ``cases`` and scores ``others``. Each training
-    case is scored by a fit on the two inner folds that do not hold it, and the cut is the one
-    with the best MCC on those scores. The scores of the cases to answer come from a fit on all
-    the training cases.
+    case is scored by a fit on the folds of ``cut_folds`` that do not hold it, and the cut is
+    the one with the best MCC on those scores. The scores of the cases to answer come from a
+    fit on all the training cases.
     """
     held_out = np.zeros(len(labels))
-    for a, b in inner_folds(labels, seed):
+    for a, b in cut_folds(labels, seed):
         held_out[b] = score_of(rows(train, a), labels[a], rows(train, b))
     cut = best_cut(held_out, labels)
     score = score_of(train, labels, test)

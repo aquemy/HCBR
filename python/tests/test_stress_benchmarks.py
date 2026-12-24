@@ -309,6 +309,26 @@ def test_the_inner_folds_hold_a_third_of_each_class() -> None:
         assert [len(b) for _, b in folds] == [30, 30, 30]
 
 
+def test_a_cut_is_chosen_on_ten_folds_or_as_many_as_the_rarer_class_allows() -> None:
+    assert (methods.CUT_FOLDS, methods.INNER_FOLDS) == (10, 3)
+    labels = np.zeros(200, dtype=np.int8)
+    labels[::5] = 1
+    for seed in range(4):
+        folds = methods.cut_folds(labels, seed)
+        assert [int(labels[b].sum()) for _, b in folds] == [4] * 10
+        assert [len(b) for _, b in folds] == [20] * 10
+        assert sorted(i for _, b in folds for i in b) == list(range(200))
+    one, other = methods.cut_folds(labels, 0), methods.cut_folds(labels, 1)
+    assert any(not np.array_equal(a[1], b[1]) for a, b in zip(one, other, strict=True))
+    for rare, expected in ((7, 7), (2, 2), (1, 2), (150, 10)):
+        few = np.zeros(200, dtype=np.int8)
+        few[:rare] = 1
+        if rare == 1:
+            continue  # one case of a class cannot be in every fold; no dataset is so small
+        assert len(methods.cut_folds(few, 0)) == expected
+        assert len(methods.cut_folds(1 - few, 0)) == expected
+
+
 def test_choose_takes_the_mean_over_the_folds() -> None:
     labels = np.array([0, 1] * 30, dtype=np.int8)
     calls = {"a": iter([0.9, 0.0, 0.0]), "b": iter([0.4, 0.4, 0.4])}
@@ -382,7 +402,7 @@ def test_the_cut_arm_cuts_the_default_support_where_the_inner_folds_say(
     assert np.array_equal(cut_answer.score, answers["hcbr"].score)
     held_out = np.zeros(len(problem.train_labels))
     train = sp.csr_array(problem.train)
-    for a, b in methods.inner_folds(problem.train_labels, 11):
+    for a, b in methods.cut_folds(problem.train_labels, 11):
         model = HCBRClassifier(random_state=0).fit(train[a], problem.train_labels[a])
         held_out[b] = model.decision_function(train[b])
     cut = methods.best_cut(held_out, problem.train_labels)
@@ -395,7 +415,7 @@ def test_the_cut_arm_cuts_the_default_support_where_the_inner_folds_say(
 def held_out_cut(problem: synthetic.Problem, score_of: Any, seed: int) -> float:
     held_out = np.zeros(len(problem.train_labels))
     train = sp.csr_matrix(problem.train)
-    for a, b in methods.inner_folds(problem.train_labels, seed):
+    for a, b in methods.cut_folds(problem.train_labels, seed):
         held_out[b] = score_of(train[a], problem.train_labels[a], train[b])
     return methods.best_cut(held_out, problem.train_labels)
 
@@ -512,7 +532,7 @@ def test_an_unknown_arm_is_refused(problem: synthetic.Problem) -> None:
 def test_the_logistic_arm_chooses_its_penalty_on_the_inner_folds(
     problem: synthetic.Problem, answers: dict[str, methods.Answer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert methods.LR_GRID == (100.0, 10.0, 1.0, 0.1, 0.01)
+    assert methods.LR_GRID == (10000.0, 1000.0, 100.0, 10.0, 1.0, 0.1, 0.01)
     assert answers["lr"].choice in {f"alpha={a}" for a in methods.LR_GRID}
     monkeypatch.setattr(methods, "LR_GRID", (1e6,))
     weak = methods.set_arms(problem.train, problem.train_labels, problem.test, 11, ["lr"])["lr"]
@@ -650,6 +670,15 @@ def test_the_arms_on_the_columns_are_what_the_protocol_says(
         cut = float(table_answers[arm].choice.split("cut=")[1])
         assert np.array_equal(table_answers[arm].predicted, table_answers[arm].score > cut)
     assert table_answers["lr_cut"].choice.startswith(table_answers["lr"].choice + ",cut=")
+
+    # The cut of the boosted trees on the columns, from the folds of the seed of the repetition.
+    a, _ = methods._for_boosting(plain_train, plain_test, categories)
+    held_out = np.zeros(len(table[1]))
+    for i, j in methods.cut_folds(table[1], 21):
+        model = methods._boosted(21).fit(a.iloc[i], table[1][i])
+        held_out[j] = model.predict(a.iloc[j], raw_score=True)
+    cut = methods.best_cut(held_out, table[1])
+    assert table_answers["gbt_cut"].choice == f"cut={cut!r}"
 
 
 def test_the_answers_do_not_depend_on_the_categories_the_whole_table_declares(
@@ -825,14 +854,14 @@ def test_a_commit_made_during_the_run_is_seen(
 
 def test_the_folds_of_a_repetition_hold_every_row_once() -> None:
     labels = (np.arange(90) % 5 == 0).astype(np.int8)
-    folds = run.splits(labels, 2000)
+    folds = run.splits(labels, 20)
     assert len(folds) == 3
     assert sorted(i for _, test in folds for i in test) == list(range(90))
     for train, test in folds:
         assert sorted([*train, *test]) == list(range(90))
         assert labels[test].sum() == 6
         assert not np.array_equal(train, np.sort(train))
-    again, other = run.splits(labels, 2000), run.splits(labels, 2001)
+    again, other = run.splits(labels, 20), run.splits(labels, 21)
     assert all(
         np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
         for a, b in zip(folds, again, strict=True)
@@ -918,6 +947,9 @@ def test_a_line_holds_the_counts_and_the_area_under_the_curve() -> None:
 def test_the_tasks_are_every_repetition() -> None:
     full, quick = run.tasks("full"), run.tasks("quick")
     assert len(full) == 30 * 20 + 6 * 20
+    assert 30 * 20 * run.N_SPLITS * len(methods.TABLE_ARMS) == 30600
+    conditions = {f: len(synthetic.conditions(f)) for f in synthetic.FAMILIES}
+    assert sum(conditions[f] * 20 * len(run.synthetic_arms(f)) for f in conditions) == 7100
     assert len(set(full)) == len(full)
     assert full[0][:2] == ("tabarena", "GiveMeSomeCredit")
     assert {t[1] for t in full if t[0] == "tabarena"} == set(stress_data.read_manifest())
@@ -973,7 +1005,8 @@ def test_a_quick_run_is_complete_and_reports(quick_results: Path, tmp_path: Path
         "### `copies`, MCC",
     ):
         assert heading in text
-    assert text.endswith("|\n")
+    assert text.endswith("\n")
+    assert not text.endswith("\n\n")
 
 
 def test_a_quick_run_is_the_same_with_several_processes(
@@ -1022,7 +1055,11 @@ def test_the_timing_pass_keeps_seconds_only(tmp_path: Path) -> None:
     lines = (tmp_path / "timing.csv").read_text().splitlines()
     assert lines[0] == "dataset,n_train,n_test,arm,seconds"
     assert len(lines) == 1 + 2 * 17
-    assert [p.name for p in tmp_path.iterdir()] == ["timing.csv"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["timing.csv", "timing.json"]
+    described = json.loads((tmp_path / "timing.json").read_text())
+    assert described["scale"] == "quick"
+    assert described["seed"] == run.TIMING_SEED
+    assert len(described["commit"]) == 40
 
 
 # --- the report ---------------------------------------------------------------------------------
@@ -1432,10 +1469,20 @@ def test_a_description_that_is_not_of_this_run_is_refused(
     (tmp_path / "timing.csv").write_text(
         "dataset,n_train,n_test,arm,seconds\nquick_a,160,80,hcbr,0.001\n"
     )
-    with pytest.raises(report.ReportError, match="seconds"):
+    with pytest.raises(report.ReportError, match="without the commit"):
         report.report(tmp_path, spec)
     assert run.main(["--quick", "--timing", "--output", str(tmp_path)]) == 0
     assert "## Seconds" in report.report(tmp_path, spec)
+    timed = json.loads((tmp_path / "timing.json").read_text())
+    (tmp_path / "timing.json").write_text(json.dumps({**timed, "commit": "0" * 40}))
+    with pytest.raises(report.ReportError, match="commit of the run"):
+        report.report(tmp_path, spec)
+    (tmp_path / "timing.json").write_text(json.dumps(timed))
+    (tmp_path / "timing.csv").write_text(
+        "dataset,n_train,n_test,arm,seconds\nquick_a,160,80,hcbr,0.001\n"
+    )
+    with pytest.raises(report.ReportError, match="seconds are not those"):
+        report.report(tmp_path, spec)
 
 
 def test_the_full_description_must_be_of_the_list_of_datasets_of_this_tree() -> None:
@@ -1518,8 +1565,67 @@ def test_the_report_holds_the_numbers_of_the_lines(quick_results: Path) -> None:
             + " |"
         )
         assert row in text
-    d = report.compare(auc, ("quick_a", "", "hcbr"), ("quick_a", "", "gbt"))
-    assert f"| quick_a | {d.mean:+.4f} | {d.sigma:.4f} | " in text
+
+    def section(heading: str) -> str:
+        assert text.count(f"### {heading}\n") == 1, heading
+        return text.split(f"### {heading}\n")[1].split("\n##")[0]
+
+    # Dataset by dataset: each table in the metric of its heading.
+    by_name = {"auc": auc, "mcc": mcc}
+    assert len(report.PER_DATASET) == 11
+    for a, b, m in report.PER_DATASET:
+        d = report.compare(by_name[m], ("quick_a", "", a), ("quick_a", "", b))
+        block = section(f"`{a}` - `{b}` on each dataset, {m.upper()}")
+        assert f"| quick_a | {d.mean:+.4f} | {d.sigma:.4f} | " in block, (a, b, m)
+    wrong = report.compare(mcc, ("quick_a", "", "hcbr"), ("quick_a", "", "gbt"))
+    assert f"| quick_a | {wrong.mean:+.4f} |" not in section("`hcbr` - `gbt` on each dataset, AUC")
+
+    # The comparisons between arms with a cut are made in MCC, and not in AUC.
+    for a, b in report.CUT_PAIRS:
+        assert f"| `{a}` - `{b}` | " in section("Comparisons, MCC")
+        assert f"`{a}` - `{b}`" not in section("Comparisons, AUC")
+    assert "like with like" in section("Comparisons, MCC")
+    for a, b in report.PAIRS:
+        assert f"| `{a}` - `{b}` | " in section("Comparisons, AUC")
+        assert f"| `{a}` - `{b}` | " in section("Comparisons, MCC")
+
+    # Ranks: in AUC among the arms without a cut, in MCC among all.
+    arms = section("Every arm, over the datasets")
+    plain = [arm for arm in methods.TABLE_ARMS if arm not in methods.CUT_ARMS]
+    ranks = report._ranks(auc, names, plain)
+    means = [report.mean(auc, (n, "", "gbt")) for n in names]
+    assert (
+        f"| `gbt` | {np.mean(means):.4f} | {np.median(means):.4f} | {ranks[plain.index('gbt')]:.2f} | "
+        in arms
+    )
+    assert f"| `gbt_cut` | {np.mean(means):.4f} | {np.median(means):.4f} | as `gbt` | " in arms
+    all_ranks = report._ranks(mcc, names, methods.TABLE_ARMS)
+    assert arms.count(f" | {all_ranks[methods.TABLE_ARMS.index('nb_cut')]:.2f} |\n") >= 1
+
+    # The arms that are one and the same on a dataset are named.
+    for other in ("hcbr_raw", "hcbr_b64", "hcbr_b4"):
+        same = report.same_answers(tabarena, "hcbr", other)
+        assert (
+            f"- `hcbr` and `{other}` gave the same answers and scores on every fold of "
+            f"{len(same)} datasets: {', '.join(same) or 'none'}." in text
+        )
+
+    # The share of the cases each arm answers class 1.
+    share = np.mean(
+        [
+            (e["tp"] + e["fp"]) / e["n_test"]
+            for e in tabarena
+            if (e["dataset"], e["arm"], e["set"]) == ("quick_b", "nb_cut", "decision")
+        ]
+    )
+    answered = section("Share of the cases answered class 1")
+    row = next(line for line in answered.splitlines() if line.startswith("| quick_b |"))
+    assert row.split(" | ")[1] == "0.250"
+    assert row.split(" | ")[5] == f"{share:.3f}"
+    assert (
+        "`hcbr` | `hcbr_cut` | `nb` | `nb_cut` | `lr` | `lr_cut` | `gbt` | `gbt_cut` |" in answered
+    )
+    assert "- `xor`: alpha=" in section("Penalties `lr` chose on the made-up problems")
     ds = [report.compare(mcc, (n, "", "hcbr_cut"), (n, "", "hcbr")) for n in names]
     counts = [sum(x.favours == s for x in ds) for s in (1, -1, 0)]
     line = f"| `hcbr_cut` - `hcbr` | {counts[0]} | {counts[1]} | {counts[2]} | {np.mean([x.mean for x in ds]):+.4f} | {np.median([x.mean for x in ds]):+.4f} |"

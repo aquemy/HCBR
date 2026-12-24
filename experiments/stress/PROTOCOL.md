@@ -312,3 +312,79 @@ none on a dataset of the benchmark.
   and penalties the new arms chose.
 
 No prediction is changed. S2 in particular stays as written.
+
+### 2. After the second review of the code, before any run (2026-12-24)
+
+A second reviewer, who had not seen the first round, read commit `d07a9bd` and said "not ready":
+one finding about an arm added by amendment 1. Nothing had been run with the seeds of this
+protocol. Where this amendment and the text above disagree, this amendment holds.
+
+**The cut of an arm is chosen on 10 inner folds, not 3 (the blocking finding).** A cut is chosen
+on the scores of fits on part of the training rows and applied to the scores of a fit on all of
+them. The two are not on the same scale. For naive Bayes the review derived the shift and
+measured it: its log-odds move by about J (1/N1 - 1/N0) / (k - 1), with J features, N1 and N0
+the sizes of the classes and k the number of folds. On made-up tables with 6 % of class 1 and
+24,000 categories, the cut chosen on 3 folds made `nb_cut` answer class 1 for 99 % of the cases,
+with an MCC of 0.01 where a cut on the right scale gives 0.14. The other arms lost 0.00 to 0.02
+on the same tables. This would have favoured `hcbr_cut` in the comparison with `nb_cut`.
+
+All four arms with a cut (`hcbr_cut`, `nb_cut`, `lr_cut`, `gbt_cut`) now choose it on 10
+stratified inner folds, or on as many as the rarer class has training cases when it has fewer.
+On the reviewer's tables `nb_cut` then reaches 0.141 where the right scale gives 0.144. Settings
+(`hcbr_cv`, the penalties) are still chosen on 3 inner folds.
+
+What remains, and is to be read in the results and not assumed away:
+
+- The shift is divided by 4.5, not removed. Counting features and class sizes only, it is
+  largest on kddcup09_appetency (about 61 on 3 folds, so about 14 on 10), then on
+  Amazon_employee_access and taiwanese_bankruptcy_prediction (about 6 and 5 on 3 folds). Whether
+  14 matters depends on the spread of the log-odds there, which nobody has looked at.
+- The report gives, for each dataset, the share of the cases each of these arms answers class 1,
+  next to the share of class 1. A misplaced cut shows there. A comparison between two arms with
+  a cut on a dataset where one of them is visibly misplaced is to be read as such.
+- The review also saw the final fit of the logistic regression 1.15 to 1.5 times wider than its
+  inner fits on 3 folds, for a loss of 0.00 to 0.03 of MCC, and `gbt_cut` lose 0.06 on one
+  table of 600 rows with 5 % of class 1.
+
+**Penalty of the logistic regressions.** 1,000 and 10,000 are added to the penalties tried,
+which are now 10,000, 1,000, 100, 10, 1, 0.1 and 0.01. With amendment 1 the strongest one was
+chosen in 11 of 12 of the reviewer's noisy or high-dimensional made-up problems, where a
+stronger one gained up to 0.03 of AUC. The report now also lists the penalties chosen on the
+made-up problems.
+
+**Report.**
+
+- The rank in AUC is among the 13 arms without a cut: an arm with a cut has the AUC of the arm
+  it cuts. The rank in MCC is among the 17, and the report says that it sets arms with a chosen
+  cut next to arms without.
+- The table of comparisons in MCC says which of its lines compare like with like.
+- The report names the datasets on which `hcbr` is the same arm as `hcbr_raw`, as `hcbr_b64`
+  and as `hcbr_b4`.
+- The check on the conditions of a sample compares their numbers of cases of class 1, and for
+  `cut` those of the two encodings of one `t`: less than "the same labels", as amendment 1 had
+  it.
+
+**Runner.** The lines are written as soon as the last fit is done, before the partitions are
+described. The timing pass records its commit and its seed, and the report refuses seconds
+measured at another commit than the run. The timing pass is run before the full run, at its
+commit, into a directory outside the tree: it is the first time the 17 arms meet the real
+tables, keeps no score, and leaves the tree clean. Its two files are then added to the results.
+What the full run prints, warnings raised inside an arm included, is kept in a file next to the
+results.
+
+**What was seen since amendment 1.** None of it with a seed of this protocol, and none of it a
+score on a dataset of the benchmark.
+
+- A timing pass at `d07a9bd` (seed 7000, no score kept): the 17 arms ran on the 30 datasets, in
+  399 s for one split of each.
+- The second reviewer ran made-up problems at full size with seeds 31, 123 and 777, and made-up
+  tables with seeds 70 to 73, and reported: the figures on `nb_cut` and on the other cuts above;
+  the MCC of `hcbr` with a cut at 0 and with its chosen cut on `cut` at t = 3 on sets (0.48 and
+  0.49; 0.52 and 0.53), at t = -3 on sets (0.70 and 0.68; 0.71 and 0.70) and at t = 3 on the
+  table encoding (0.68 and 0.62); on `copies` with 100 copies of a feature that decides nothing
+  (0.99 and 1.00); on `label_noise` at 30 % (0.30 and 0.31); and the penalties `lr` chose.
+- From the columns and labels of the datasets, with nothing fitted: the shift predicted above,
+  and that no fold of the 30 datasets trips the new check on the folds.
+
+No prediction is changed. From what the two reviewers reported, S2 and S4 look unlikely to hold;
+they stay as written.

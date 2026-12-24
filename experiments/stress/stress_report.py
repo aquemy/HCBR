@@ -499,34 +499,58 @@ def _tabarena_sections(
         ],
         left=4,
     )
-    same = same_answers(lines, "hcbr", "hcbr_raw")
     out += [
-        f"`hcbr` and `hcbr_raw` gave the same answers and scores on every fold of {len(same)} "
-        f"datasets, where no column of numbers has more than {stress_methods.BINS} distinct "
-        f"values: {', '.join(same) or 'none'}. T4 cannot be resolved there.",
+        "Arms that are one and the same on a dataset, where its columns of numbers have too few "
+        "distinct values for the number of intervals to matter. No difference between them can "
+        "be resolved there, which bears on T4:",
+        "",
+    ]
+    for other in ("hcbr_raw", "hcbr_b64", "hcbr_b4"):
+        same = same_answers(lines, "hcbr", other)
+        out.append(
+            f"- `hcbr` and `{other}` gave the same answers and scores on every fold of "
+            f"{len(same)} datasets: {', '.join(same) or 'none'}."
+        )
+    cut_arms = stress_methods.CUT_ARMS
+    ranked = {
+        "auc": [arm for arm in arms if arm not in cut_arms],  # a cut does not change the area
+        "mcc": list(arms),
+    }
+    out += [
         "",
         "### Every arm, over the datasets",
         "",
         "In MCC an arm answers where it cuts. The arms named `_cut` choose their cut on the "
-        "training rows; the others cut where their library does (`hcbr`: a support of 0).",
+        "training rows; the others cut where their library does (`hcbr`: a support of 0). The "
+        f"rank in MCC is among the {len(ranked['mcc'])} arms, and sets arms with a chosen cut "
+        "next to arms without. An arm with a cut has the scores, and so the AUC, of the arm it "
+        f"cuts: the rank in AUC is among the {len(ranked['auc'])} others.",
         "",
     ]
     rows = []
-    for j, arm in enumerate(arms):
+    for arm in arms:
         row: list[object] = [f"`{arm}`"]
         for m in METRICS:
             means = [mean(scores[m], (n, "", arm)) for n in names]
-            row += [
-                f"{np.mean(means):.4f}",
-                f"{np.median(means):.4f}",
-                f"{_ranks(scores[m], names, arms)[j]:.2f}",
-            ]
+            if arm in ranked[m]:
+                rank = f"{_ranks(scores[m], names, ranked[m])[ranked[m].index(arm)]:.2f}"
+            else:
+                rank = f"as `{cut_arms[arm]}`"
+            row += [f"{np.mean(means):.4f}", f"{np.median(means):.4f}", rank]
         rows.append(row)
     out += _table(
         ["arm", "AUC mean", "AUC median", "AUC rank", "MCC mean", "MCC median", "MCC rank"], rows
     )
     for m in METRICS:
         out += [f"### Comparisons, {m.upper()}", ""]
+        if m == "mcc":
+            out += [
+                "Between HCBR and another method, the comparisons of like with like are the last "
+                "three, between arms that choose their cut the same way. `hcbr` minus `gbt`, "
+                "`rf`, `lr_raw`, `lr` or `nb` sets a support cut at 0 against a probability cut "
+                "at one half, and describes where each cuts as much as how each ranks.",
+                "",
+            ]
         rows = []
         for a, b in (*PAIRS, *CUT_PAIRS) if m == "mcc" else PAIRS:
             ds = [compare(scores[m], (n, "", a), (n, "", b)) for n in names]
@@ -572,6 +596,29 @@ def _tabarena_sections(
                 ]
             )
         out += _table(["dataset", "mean", "sigma", "z", "resolved"], rows)
+    out += [
+        "### Share of the cases answered class 1",
+        "",
+        "Mean over the decision repetitions and their folds, next to the share of class 1. A "
+        "cut that is misplaced shows here: it is chosen on fits on nine tenths of the training "
+        "rows and applied to a fit on all of them, whose scores can be on another scale.",
+        "",
+    ]
+    shown = [arm for cut, base in cut_arms.items() for arm in (base, cut)]
+    answered: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for e in (e for e in lines if e["set"] == "decision" and e["arm"] in shown):
+        answered[e["dataset"], e["arm"]].append((e["tp"] + e["fp"]) / e["n_test"])
+    out += _table(
+        ["dataset", "class 1", *(f"`{arm}`" for arm in shown)],
+        [
+            [
+                n,
+                f"{spec.datasets[n][1] / spec.datasets[n][0]:.3f}",
+                *(f"{np.mean(answered[n, arm]):.3f}" for arm in shown),
+            ]
+            for n in names
+        ],
+    )
     out += ["### Settings chosen", ""]
     for arm in ("hcbr_cv", "lr", "lr_raw"):  # `lr_cut` chooses the penalty `lr` chooses
         chosen = Counter(e["choice"] for e in lines if e["arm"] == arm and e["set"] == "decision")
@@ -629,10 +676,28 @@ def _synthetic_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
                 for condition in stress_synthetic.conditions(family, spec.sizes)
             ]
             out += _table(["condition", "class 1", *(f"`{arm}`" for arm in arms)], rows)
+    out += ["### Penalties `lr` chose on the made-up problems", ""]
+    for family in stress_synthetic.FAMILIES:
+        chosen = Counter(
+            e["choice"]
+            for e in lines
+            if e["dataset"] == family and e["arm"] == "lr" and e["set"] == "decision"
+        )
+        out.append(
+            f"- `{family}`: "
+            + ", ".join(f"{k} ({v})" for k, v in sorted(chosen.items(), key=lambda t: -t[1]))
+        )
+    out.append("")
     return out
 
 
-def _timing_section(path: Path, names: Sequence[str]) -> list[str]:
+def _timing_section(path: Path, names: Sequence[str], run: dict[str, Any]) -> list[str]:
+    about = path.with_suffix(".json")
+    if not about.exists():
+        raise ReportError("the seconds come without the commit they were measured at")
+    described = json.loads(about.read_text(encoding="utf-8"))
+    if (described["scale"], described["commit"]) != (run["scale"], run["commit"]):
+        raise ReportError("the seconds were not measured at the commit of the run")
     with path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     arms = list(dict.fromkeys(r["arm"] for r in rows))
@@ -648,7 +713,8 @@ def _timing_section(path: Path, names: Sequence[str]) -> list[str]:
         "## Seconds",
         "",
         "One split of each dataset, one arm after the other, one thread: fitting and answering, "
-        "with the choices an arm makes on its training rows.",
+        f"with the choices an arm makes on its training rows. Seed {described['seed']}, at the "
+        "commit of the run. No score is kept from this pass.",
         "",
     ]
     out += _table(
@@ -696,7 +762,7 @@ def report(results: Path, spec: Spec, complete: bool = True) -> str:
     out += _tabarena_sections(tabarena, spec, partition)
     out += _synthetic_sections(synthetic, spec)
     if (results / "timing.csv").exists():
-        out += _timing_section(results / "timing.csv", list(spec.datasets))
+        out += _timing_section(results / "timing.csv", list(spec.datasets), run)
     return "\n".join(out).rstrip("\n") + "\n"
 
 
