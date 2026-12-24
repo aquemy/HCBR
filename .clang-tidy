@@ -23,7 +23,10 @@ Checks: >
   -readability-identifier-length,
   -readability-magic-numbers,
   -readability-function-cognitive-complexity,
-  -readability-trailing-comma
+  -readability-trailing-comma,
+  -bugprone-random-generator-seed,
+  -cert-msc32-c,
+  -cert-msc51-cpp
 # Why each one is off:
 #   easily-swappable-parameters   fires on every (rows, cols)-shaped signature; strong id types
 #                                 (FeatureId, CaseId, ElementId) are how this code prevents swaps
@@ -35,6 +38,9 @@ Checks: >
 #   identifier-length             i, j, e, x mirror the paper's notation
 #   function-cognitive-complexity Catch2's TEST_CASE bodies trip it
 #   trailing-comma                layout is clang-format's job; two tools must not own one rule
+#   random-generator-seed, msc32, msc51
+#                                 every random choice takes an explicit seed so that a result can
+#                                 be reproduced; none of them protects a secret
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*/(include/hcbr|src|apps|tests|bench|fuzz)/.*'
 FormatStyle: file

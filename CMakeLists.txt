@@ -45,7 +45,9 @@ configure_file(
   @ONLY
 )
 
-add_library(hcbr src/dataset.cpp src/error.cpp src/io.cpp src/version.cpp)
+add_library(
+  hcbr src/dataset.cpp src/error.cpp src/io.cpp src/partition.cpp src/version.cpp
+)
 add_library(hcbr::hcbr ALIAS hcbr)
 target_compile_features(hcbr PUBLIC cxx_std_23)
 target_include_directories(
