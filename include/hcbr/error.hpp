@@ -12,13 +12,14 @@ namespace hcbr {
 
 /// What went wrong, as a value a caller can branch on.
 enum class Errc : std::uint8_t {
-    io,            ///< a file could not be opened or read
-    parse,         ///< text is not in the documented format
-    out_of_range,  ///< a number does not fit the type that holds it
-    invalid_case,  ///< a case is not a strictly increasing list of feature ids
-    invalid_label, ///< a label is not one of the two classes
-    size_mismatch, ///< two inputs that must have the same length do not
-    invalid_csr,   ///< offsets and values do not describe a row-compressed array
+    io,               ///< a file could not be opened or read
+    parse,            ///< text is not in the documented format
+    out_of_range,     ///< a number does not fit the type that holds it
+    invalid_case,     ///< a case is not a strictly increasing list of feature ids
+    invalid_label,    ///< a label is not one of the two classes
+    size_mismatch,    ///< two inputs that must have the same length do not
+    invalid_csr,      ///< offsets and values do not describe a row-compressed array
+    invalid_argument, ///< an option is outside its documented range
 };
 
 [[nodiscard]] std::string_view to_string(Errc code) noexcept;
