@@ -27,3 +27,6 @@ htmlcov/
 .DS_Store
 .idea/
 .vscode/
+
+# Output of the study's code-path test: never a result
+/experiments/support_policy/results-quick/

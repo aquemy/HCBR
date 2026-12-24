@@ -127,8 +127,8 @@ jobs:
           -C cmake.define.HCBR_WARNINGS_AS_ERRORS=ON
       - name: Format and lint
         run: |
-          uv run --no-sync ruff format --check python tools
-          uv run --no-sync ruff check python tools
+          uv run --no-sync ruff format --check python tools experiments
+          uv run --no-sync ruff check python tools experiments
       - name: Type check
         run: uv run --no-sync mypy
       - name: Test
