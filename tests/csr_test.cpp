@@ -1,5 +1,6 @@
 #include <hcbr/csr.hpp>
 #include <hcbr/error.hpp>
+#include <hcbr/types.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -58,4 +59,38 @@ TEST_CASE("from_parts rejects arrays that are not a csr", "[csr]") {
         CHECK(Csr<int>::from_parts({0, 2}, {7, 8, 9}).error().code == Errc::invalid_csr);
         CHECK(Csr<int>::from_parts({0, 4}, {7, 8, 9}).error().code == Errc::invalid_csr);
     }
+}
+
+TEST_CASE("transpose lists, for each column, the rows that contain it", "[csr]") {
+    using hcbr::CaseId;
+    using hcbr::ElementId;
+
+    // Three cases over four elements; element 3 is in no case.
+    Csr<ElementId> case_elements;
+    case_elements.push_row(std::vector{ElementId{0}, ElementId{2}});
+    case_elements.push_row(std::vector<ElementId>{});
+    case_elements.push_row(std::vector{ElementId{0}, ElementId{1}, ElementId{2}});
+
+    const Csr<CaseId> element_cases = hcbr::transpose<CaseId>(case_elements, 4);
+
+    REQUIRE(element_cases.rows() == 4U);
+    CHECK(element_cases.nnz() == case_elements.nnz());
+    CHECK(std::vector<CaseId>(element_cases.row(0).begin(), element_cases.row(0).end()) ==
+          std::vector{CaseId{0}, CaseId{2}});
+    CHECK(std::vector<CaseId>(element_cases.row(1).begin(), element_cases.row(1).end()) ==
+          std::vector{CaseId{2}});
+    CHECK(std::vector<CaseId>(element_cases.row(2).begin(), element_cases.row(2).end()) ==
+          std::vector{CaseId{0}, CaseId{2}});
+    CHECK(element_cases.row(3).empty());
+
+    SECTION("transposing twice gives the incidence back") {
+        CHECK(hcbr::transpose<ElementId>(element_cases, 3) == case_elements);
+    }
+}
+
+TEST_CASE("the transpose of nothing has the requested number of empty rows", "[csr]") {
+    const Csr<hcbr::ElementId> empty;
+    const auto transposed = hcbr::transpose<hcbr::CaseId>(empty, 5);
+    CHECK(transposed.rows() == 5U);
+    CHECK(transposed.nnz() == 0U);
 }

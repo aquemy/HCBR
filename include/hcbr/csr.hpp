@@ -4,7 +4,9 @@
 #include <hcbr/error.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
+#include <numeric>
 #include <span>
 #include <string>
 #include <utility>
@@ -38,6 +40,18 @@ public:
                                                " but there are " + std::to_string(values.size()) +
                                                " values");
         }
+        Csr csr;
+        csr.offsets_ = std::move(offsets);
+        csr.values_ = std::move(values);
+        return csr;
+    }
+
+    /// Takes ownership of the two arrays without checking them, for code that has just built them
+    /// and knows the invariant holds. Precondition: `from_parts` would accept the same arguments.
+    [[nodiscard]] static Csr from_parts_unchecked(std::vector<std::size_t> offsets,
+                                                  std::vector<T> values) {
+        assert(!offsets.empty() && offsets.front() == 0 && offsets.back() == values.size() &&
+               std::ranges::is_sorted(offsets));
         Csr csr;
         csr.offsets_ = std::move(offsets);
         csr.values_ = std::move(values);
@@ -91,6 +105,33 @@ private:
     std::vector<std::size_t> offsets_{0};
     std::vector<T> values_;
 };
+
+/// The same incidence seen from the other side: row `j` of the result lists, in increasing order,
+/// the rows of `incidence` that contain `j`.
+///
+/// `In` and `Out` are id types. Preconditions: every value of `incidence` has an index below
+/// `column_count`, and the number of rows fits the id type `Out`. Linear in rows + values +
+/// columns.
+template <class Out, class In>
+[[nodiscard]] Csr<Out> transpose(const Csr<In>& incidence, std::size_t column_count) {
+    // Counting sort: count per column, turn counts into start offsets, then drop each row index
+    // into its column's next free slot. Rows are visited in increasing order, so each output row
+    // comes out sorted.
+    std::vector<std::size_t> offsets(column_count + 1, 0);
+    for (const In value : incidence.values()) {
+        ++offsets[value.index() + 1];
+    }
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+    std::vector<Out> values(incidence.nnz());
+    std::vector<std::size_t> next(offsets.begin(), offsets.end() - 1);
+    for (std::size_t row = 0; row < incidence.rows(); ++row) {
+        for (const In value : incidence.row(row)) {
+            values[next[value.index()]++] = Out{static_cast<Out::Underlying>(row)};
+        }
+    }
+    return Csr<Out>::from_parts_unchecked(std::move(offsets), std::move(values));
+}
 
 } // namespace hcbr
 
