@@ -224,4 +224,91 @@ A reading guide written by hand says what the numbers allow one to say and what 
 
 ## Amendments
 
-None.
+### 1. After the first review of the code, before any run (2026-12-24)
+
+The review read the protocol and the code at commit `87574aa` and said "not ready": one finding
+that would have made numbers of the run wrong, and several that needed a fix or a disclosure.
+Nothing had been run with the seeds of this protocol. Where this amendment and the text above
+disagree, the amendment holds.
+
+**Scores (the blocking finding).** The AUC of `nb` was computed from its probability of class 1.
+With many features that probability rounds to exactly 0 or 1, and the cases it rounds together
+lose their order: on a made-up problem of the reviewer the recorded AUC was 0.79 where the
+ranking of the model gives 0.84. The score of `nb` is now its log-odds of class 1, and the score
+of `gbt` the sum of its trees, of which its probability is a rounding. The answers of both arms
+are unchanged. The score of `rf` stays its probability, a mean over 300 trees.
+
+**Arms with a cut, for the comparisons in MCC.** An arm answers where it cuts: `hcbr` at a
+support of 0, `nb`, `lr`, `lr_raw`, `rf` and `gbt` at a probability of one half. The review
+showed that this makes MCC measure the cut as much as the method: a logistic regression whose
+penalty is chosen by AUC can rank the cases almost perfectly and answer poorly. Three arms are
+added, on the datasets and on the made-up problems:
+
+| Arm | What it is |
+|---|---|
+| `nb_cut`, `lr_cut`, `gbt_cut` | `nb`, `lr` and `gbt`, answering class 1 when their score is above a cut chosen as `hcbr_cut` chooses its own: the best MCC on the scores of 3 inner folds, each scored by a fit on the two others. `lr_cut` first chooses its penalty as `lr` does, on all the training rows of the fold. Their scores, and so their AUC, are those of the arm they cut. |
+
+Three comparisons are added, in MCC only: `hcbr_cut` minus `gbt_cut`, `lr_cut` and `nb_cut`.
+These are the comparisons in MCC between HCBR and another method. The comparisons in MCC between
+`hcbr` and `gbt`, `rf`, `lr_raw`, `lr` and `nb` are still reported, as written above, and are to
+be read as a description of where each cuts. `rf` and `lr_raw`, the two slowest arms, have no
+arm with a cut.
+
+The shortcut of the procedure extends to the new arms: `nb_cut` and `lr_cut` use the categories
+and intervals learned on all the training rows of the fold, `gbt_cut` the categories seen in
+all of them, and `lr_cut` the penalty chosen on all of them.
+
+**Penalty of the logistic regressions.** 0.01 is added to the penalties tried, which are now
+100, 10, 1, 0.1 and 0.01: the review saw the weakest one chosen in nearly every made-up problem
+without noise.
+
+**Dataset by dataset.** The differences reported on each dataset are the first seven comparisons
+of the list in AUC (`hcbr` minus `gbt`, `rf`, `lr_raw`, `lr`, `nb`, `hcbr_0`, `hcbr_raw`), and
+in MCC `hcbr_cut` minus `hcbr` and the three comparisons between arms with a cut. The code had
+another six than the six the protocol named.
+
+**Statements corrected; the code does what is written here.**
+
+- A download is refused when its name, version, target, rows, columns, class counts or missing
+  cells differ from the list. The licence is recorded and not checked.
+- Seven columns, in six datasets, are declared as text by OpenML, one of them a date with 663
+  distinct values. They are treated as categories.
+- A column of numbers is cut into at most the number of intervals asked for: fewer when its
+  values repeat.
+- `gbt` is given a missing number as missing, and a missing category as a category of its own.
+- Of several best settings `hcbr_cv` takes the one with the fewest intervals, then the fewest
+  epochs.
+- S5 holds when it holds with class 0 first and with class 1 first.
+- S1 and S4 each make two claims and hold when both do. The report gives the numbers of each.
+
+**T4.** On four datasets (NATICUSdroid, Amazon_employee_access, coil2000_insurance_policies,
+in_vehicle_coupon_recommendation) no column of numbers has more than 16 distinct values, so
+`hcbr`, `hcbr_raw` and `hcbr_b64` are one and the same arm, and no difference between them can
+be resolved. T4 stays as written, 15 of the 30 datasets, which is 15 of the 26 where it can
+hold. The report names the datasets where the two arms gave the same answers.
+
+**Checks.** The report now also refuses: an AUC outside 0 to 1; a fold that does not hold a
+third of each class to within one row; conditions of one sample that do not answer the same
+labels; a description of the run whose seeds, arms, datasets or list of datasets are not those
+of the tree that writes the report; partitions or seconds of other datasets. The runner records
+the commit at which it started, and a commit made while it runs marks the run as not clean. A
+warning raised inside an arm, other than a fit at its iteration limit, is no longer dropped.
+
+**Scale.** 30 x 20 x 3 x 17 arms = 30,600 lines, and 32 x 20 x 11 arms, plus `hcbr_20` on 3
+conditions, = 7,100 lines. The timing pass is run after the full run, at its commit.
+
+**What was seen since the protocol was written.** None of it with a seed of this protocol, and
+none on a dataset of the benchmark.
+
+- `stress_run.py --quick` also runs the six families, at 300 cases to learn from and 400 to
+  answer, with seeds of its own, and its report prints the ten predictions. The reviewer read
+  them: S1 held, S2 to S6 did not, at that size.
+- The reviewer ran made-up problems at full size with seeds 123 and 777 and reported: the share
+  of class 1 of each condition of `cut` (0.89, 0.60, 0.40, 0.23, 0.04); that S1 is nearly
+  certain; that even the best possible cut gains `hcbr` at most 0.04 of MCC at t = -3 and
+  t = 3, so that S2 will probably not hold; the MCC of `lr` at two penalties on two conditions
+  (0.19 against 0.60, and 0.35 against 0.70); the two AUC of `nb` above.
+- The tests written for this amendment print, on made-up problems with seeds 9 and 11, the cuts
+  and penalties the new arms chose.
+
+No prediction is changed. S2 in particular stays as written.

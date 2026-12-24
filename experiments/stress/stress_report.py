@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import lzma
 import math
@@ -35,23 +36,31 @@ Z_RESOLVED = 3.0
 #: ...and at least this large, in area under the curve or in MCC.
 SMALLEST_USEFUL = 0.01
 METRICS = ("auc", "mcc")
-#: The comparisons of the protocol on the datasets: first arm minus second arm.
+#: The comparisons of the protocol on the datasets, in its order: first arm minus second arm.
 PAIRS = (
     ("hcbr", "gbt"),
-    ("hcbr_cv", "gbt"),
     ("hcbr", "rf"),
     ("hcbr", "lr_raw"),
     ("hcbr", "lr"),
     ("hcbr", "nb"),
-    ("hcbr_cut", "hcbr"),
     ("hcbr", "hcbr_0"),
+    ("hcbr", "hcbr_raw"),
+    ("hcbr_cv", "gbt"),
+    ("hcbr_cv", "hcbr"),
+    ("hcbr_cut", "hcbr"),
     ("hcbr_5", "hcbr"),
     ("hcbr_same", "hcbr"),
-    ("hcbr", "hcbr_raw"),
     ("hcbr_b4", "hcbr"),
     ("hcbr_b64", "hcbr"),
-    ("hcbr_cv", "hcbr"),
     ("lr", "lr_raw"),
+)
+#: The comparisons in MCC between arms whose cut is chosen the same way (amendment 1).
+CUT_PAIRS = (("hcbr_cut", "gbt_cut"), ("hcbr_cut", "lr_cut"), ("hcbr_cut", "nb_cut"))
+#: The differences given dataset by dataset: (first arm, second arm, metric).
+PER_DATASET = (
+    *((a, b, "auc") for a, b in PAIRS[:7]),
+    ("hcbr_cut", "hcbr", "mcc"),
+    *((a, b, "mcc") for a, b in CUT_PAIRS),
 )
 #: A dataset is unbalanced, for the prediction on the cut, below this share of its rarer class.
 UNBALANCED = 0.2
@@ -118,8 +127,8 @@ def _groups(
             raise ReportError(f"a line of scale {entry['scale']!r} and part {entry['part']!r}")
         if entry["tp"] + entry["fp"] + entry["fn"] + entry["tn"] != entry["n_test"]:
             raise ReportError(f"counts do not add up to the cases held out: {entry}")
-        if math.isnan(entry["auc"]):
-            raise ReportError(f"no area under the curve: {entry}")
+        if not 0.0 <= entry["auc"] <= 1.0:  # false for nan too
+            raise ReportError(f"no area under the curve between 0 and 1: {entry}")
         groups[
             entry["dataset"], entry["condition"], entry["set"], entry["seed"], entry["fold"]
         ].append(entry)
@@ -162,9 +171,14 @@ def check_tabarena(lines: list[dict[str, Any]], spec: Spec) -> None:
     held_out: dict[tuple[Any, ...], list[int]] = defaultdict(lambda: [0, 0])
     for key, group in groups.items():
         first = _same_cases(group, stress_methods.TABLE_ARMS, str(key))
-        rows, _ = spec.datasets[key[0]]
+        rows, rare = spec.datasets[key[0]]
         if first["n_train"] + first["n_test"] != rows:
             raise ReportError(f"{key}: {first['n_train']} + {first['n_test']} rows, not {rows}")
+        # A stratified fold holds a third of each class, to within one row.
+        positives = first["tp"] + first["fn"]
+        for found, total in ((positives, rare), (first["n_test"] - positives, rows - rare)):
+            if not total // stress_run.N_SPLITS <= found <= -(-total // stress_run.N_SPLITS):
+                raise ReportError(f"{key}: a fold of {found} rows of a class of {total}")
         held_out[key[:4]][0] += first["n_test"]
         held_out[key[:4]][1] += first["tp"] + first["fn"]
     for key, (cases, positives) in held_out.items():
@@ -190,8 +204,13 @@ def check_synthetic(lines: list[dict[str, Any]], spec: Spec) -> None:
             f"{len(set(groups) ^ expected)} problems missing or unexpected, such as "
             f"{sorted(set(groups) ^ expected, key=str)[:3]}"
         )
+    answered: dict[tuple[Any, ...], set[int]] = defaultdict(set)
     for key, group in groups.items():
         first = _same_cases(group, stress_run.synthetic_arms(key[0]), str(key))
+        # The conditions of a family answer the same cases with the same labels, but for the
+        # rule of `cut`, which changes with t.
+        rule = key[1].split(",")[0] if key[0] == "cut" else ""
+        answered[key[0], rule, key[2], key[3]].add(first["tp"] + first["fn"])
         dimension = key[0] == "dimension"
         sizes = (
             spec.sizes.dimension_train if dimension else spec.sizes.train,
@@ -199,6 +218,33 @@ def check_synthetic(lines: list[dict[str, Any]], spec: Spec) -> None:
         )
         if (first["n_train"], first["n_test"]) != sizes:
             raise ReportError(f"{key}: sizes {first['n_train']}, {first['n_test']}, not {sizes}")
+    for key, counts in answered.items():
+        if len(counts) != 1:
+            raise ReportError(f"{key}: conditions of one sample with {sorted(counts)} of class 1")
+
+
+def check_run(run: dict[str, Any], spec: Spec) -> None:
+    """Check that the description of a run is that of the run the protocol describes."""
+    if run["scale"] != spec.scale:
+        raise ReportError(f"the run is of scale {run['scale']!r}, expected {spec.scale!r}")
+    if spec.scale == "full" and run["uncommitted_changes"] is not False:
+        raise ReportError("the run was not made from a clean commit")
+    expected = {
+        "datasets": list(spec.datasets),
+        "families": list(stress_synthetic.FAMILIES),
+        "table_arms": list(stress_methods.TABLE_ARMS),
+        "set_arms": list(stress_methods.SET_ARMS),
+        "n_splits": stress_run.N_SPLITS,
+        "seeds": {k: list(v) for k, v in spec.seeds.items()},
+        "synthetic_seeds": {k: list(v) for k, v in spec.synthetic_seeds.items()},
+    }
+    if spec.scale == "full":
+        expected["datasets_list_sha256"] = hashlib.sha256(
+            stress_data.MANIFEST.read_bytes()
+        ).hexdigest()
+    for field, value in expected.items():
+        if run.get(field) != value:
+            raise ReportError(f"the run was made with other {field} than those of this tree")
 
 
 def metric(entry: dict[str, Any], name: str) -> float:
@@ -383,8 +429,8 @@ def synthetic_predictions(scores: Values) -> list[Prediction]:
     result.append(
         Prediction(
             "S5",
-            "on `order`, `hcbr` is a resolved 0.05 or more lower with either class first than "
-            "with the cases shuffled",
+            "on `order`, `hcbr` is a resolved 0.05 or more lower with class 0 first, and with "
+            "class 1 first, than with the cases as drawn",
             all(d.favours == -1 and d.mean <= -0.05 for d in orders),
             "; ".join(said(d) for d in orders),
         )
@@ -401,6 +447,22 @@ def synthetic_predictions(scores: Values) -> list[Prediction]:
         )
     )
     return result
+
+
+def same_answers(lines: list[dict[str, Any]], a: str, b: str) -> list[str]:
+    """Return the datasets on which two arms have the same counts and score on every fold."""
+    found: dict[tuple[Any, ...], dict[str, tuple[Any, ...]]] = defaultdict(dict)
+    for e in lines:
+        if e["arm"] in (a, b):
+            found[e["dataset"], e["set"], e["seed"], e["fold"]][e["arm"]] = (
+                e["tp"],
+                e["fp"],
+                e["fn"],
+                e["tn"],
+                e["auc"],
+            )
+    differ = {key[0] for key, arms in found.items() if arms.get(a) != arms.get(b)}
+    return [name for name in dict.fromkeys(key[0] for key in found) if name not in differ]
 
 
 def _row(cells: Sequence[object]) -> str:
@@ -437,7 +499,18 @@ def _tabarena_sections(
         ],
         left=4,
     )
-    out += ["### Every arm, over the datasets", ""]
+    same = same_answers(lines, "hcbr", "hcbr_raw")
+    out += [
+        f"`hcbr` and `hcbr_raw` gave the same answers and scores on every fold of {len(same)} "
+        f"datasets, where no column of numbers has more than {stress_methods.BINS} distinct "
+        f"values: {', '.join(same) or 'none'}. T4 cannot be resolved there.",
+        "",
+        "### Every arm, over the datasets",
+        "",
+        "In MCC an arm answers where it cuts. The arms named `_cut` choose their cut on the "
+        "training rows; the others cut where their library does (`hcbr`: a support of 0).",
+        "",
+    ]
     rows = []
     for j, arm in enumerate(arms):
         row: list[object] = [f"`{arm}`"]
@@ -455,7 +528,7 @@ def _tabarena_sections(
     for m in METRICS:
         out += [f"### Comparisons, {m.upper()}", ""]
         rows = []
-        for a, b in PAIRS:
+        for a, b in (*PAIRS, *CUT_PAIRS) if m == "mcc" else PAIRS:
             ds = [compare(scores[m], (n, "", a), (n, "", b)) for n in names]
             rows.append(
                 [
@@ -484,11 +557,11 @@ def _tabarena_sections(
             ["dataset", *(f"`{arm}`" for arm in arms)],
             [[n, *(f"{mean(scores[m], (n, '', arm)):.4f}" for arm in arms)] for n in names],
         )
-    for a, b in PAIRS[:6]:
-        out += [f"### `{a}` - `{b}` on each dataset, AUC", ""]
+    for a, b, m in PER_DATASET:
+        out += [f"### `{a}` - `{b}` on each dataset, {m.upper()}", ""]
         rows = []
         for n in names:
-            d = compare(scores["auc"], (n, "", a), (n, "", b))
+            d = compare(scores[m], (n, "", a), (n, "", b))
             rows.append(
                 [
                     n,
@@ -500,7 +573,7 @@ def _tabarena_sections(
             )
         out += _table(["dataset", "mean", "sigma", "z", "resolved"], rows)
     out += ["### Settings chosen", ""]
-    for arm in ("hcbr_cv", "lr", "lr_raw"):
+    for arm in ("hcbr_cv", "lr", "lr_raw"):  # `lr_cut` chooses the penalty `lr` chooses
         chosen = Counter(e["choice"] for e in lines if e["arm"] == arm and e["set"] == "decision")
         out.append(
             f"- `{arm}`: "
@@ -559,10 +632,13 @@ def _synthetic_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
     return out
 
 
-def _timing_section(path: Path) -> list[str]:
+def _timing_section(path: Path, names: Sequence[str]) -> list[str]:
     with path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     arms = list(dict.fromkeys(r["arm"] for r in rows))
+    timed = {(r["dataset"], r["arm"]) for r in rows}
+    if timed != {(n, arm) for n in names for arm in stress_methods.TABLE_ARMS}:
+        raise ReportError("the seconds are not those of the datasets and arms of the run")
     by: dict[str, dict[str, str]] = defaultdict(dict)
     sizes = {}
     for r in rows:
@@ -585,16 +661,15 @@ def _timing_section(path: Path) -> list[str]:
 def report(results: Path, spec: Spec, complete: bool = True) -> str:
     """Check the results of a run and return its report."""
     run = json.loads((results / "run.json").read_text(encoding="utf-8"))
-    if run["scale"] != spec.scale:
-        raise ReportError(f"the run is of scale {run['scale']!r}, expected {spec.scale!r}")
-    if spec.scale == "full" and run["uncommitted_changes"] is not False:
-        raise ReportError("the run was not made from a clean commit")
+    check_run(run, spec)
     tabarena = read(results / stress_run.FILES["tabarena"])
     synthetic = read(results / stress_run.FILES["synthetic"])
     if complete:
         check_tabarena(tabarena, spec)
         check_synthetic(synthetic, spec)
     partition = json.loads((results / "partition.json").read_text(encoding="utf-8"))
+    if list(partition) != list(spec.datasets):
+        raise ReportError("the partitions described are not those of the datasets of the run")
     out = [
         "# Stress benchmark: results",
         "",
@@ -621,7 +696,7 @@ def report(results: Path, spec: Spec, complete: bool = True) -> str:
     out += _tabarena_sections(tabarena, spec, partition)
     out += _synthetic_sections(synthetic, spec)
     if (results / "timing.csv").exists():
-        out += _timing_section(results / "timing.csv")
+        out += _timing_section(results / "timing.csv", list(spec.datasets))
     return "\n".join(out).rstrip("\n") + "\n"
 
 

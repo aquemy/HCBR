@@ -269,16 +269,17 @@ def uncommitted_changes(directory: Path = HERE) -> bool:
     return bool(_git("status", "--porcelain", directory=directory))
 
 
-def provenance(scale: str, seconds: float, changed: bool, jobs: int) -> dict[str, Any]:
+def provenance(scale: str, seconds: float, changed: bool, jobs: int, commit: str) -> dict[str, Any]:
     """Say what produced the lines: sources, versions, machine, protocol constants.
 
-    ``changed``: whether the tree had uncommitted changes when the run started or when its last
-    fit was done, as seen before anything was written.
+    ``commit``: the commit of the tree when the run started. ``changed``: whether the tree had
+    uncommitted changes when the run started or when its last fit was done, or was at another
+    commit by then, as seen before anything was written.
     """
     quick = scale == "quick"
     return {
         "scale": scale,
-        "commit": _git("rev-parse", "HEAD"),
+        "commit": commit,
         "uncommitted_changes": changed,
         "hcbr": hcbr.__version__,
         "extension_sha256": hashlib.sha256(Path(_core.__file__).read_bytes()).hexdigest(),
@@ -348,6 +349,7 @@ def main(arguments: list[str] | None = None) -> int:
             writer.writerows(rows)
         return 0
 
+    commit = _git("rev-parse", "HEAD")
     changed = uncommitted_changes()
     if not options.quick:
         if any((output / name).exists() for name in FILES.values()):
@@ -365,11 +367,11 @@ def main(arguments: list[str] | None = None) -> int:
     described = {name: partition(name, scale) for name in names}
     seconds = time.perf_counter() - start
     # Read before anything is written: the results are themselves uncommitted files.
-    changed = changed or uncommitted_changes()
+    changed = changed or uncommitted_changes() or _git("rev-parse", "HEAD") != commit
     write(lines, output)
     (output / "partition.json").write_text(json.dumps(described, indent=1) + "\n", encoding="utf-8")
     (output / "run.json").write_text(
-        json.dumps(provenance(scale, seconds, changed, options.jobs), indent=1) + "\n",
+        json.dumps(provenance(scale, seconds, changed, options.jobs, commit), indent=1) + "\n",
         encoding="utf-8",
     )
     print(f"{len(lines)} lines in {seconds:.1f} s -> {output}", file=sys.stderr)

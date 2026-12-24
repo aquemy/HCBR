@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -298,6 +300,15 @@ def test_choose_takes_the_first_of_the_best_candidates_on_the_inner_folds() -> N
     assert any(not np.array_equal(x[1], y[1]) for x, y in zip(folds, other, strict=True))
 
 
+def test_the_inner_folds_hold_a_third_of_each_class() -> None:
+    labels = np.zeros(90, dtype=np.int8)
+    labels[::5] = 1
+    for seed in range(8):
+        folds = methods.inner_folds(labels, seed)
+        assert [int(labels[b].sum()) for _, b in folds] == [6, 6, 6]
+        assert [len(b) for _, b in folds] == [30, 30, 30]
+
+
 def test_choose_takes_the_mean_over_the_folds() -> None:
     labels = np.array([0, 1] * 30, dtype=np.int8)
     calls = {"a": iter([0.9, 0.0, 0.0]), "b": iter([0.4, 0.4, 0.4])}
@@ -381,6 +392,99 @@ def test_the_cut_arm_cuts_the_default_support_where_the_inner_folds_say(
     assert not np.array_equal(cut_answer.predicted, answers["hcbr"].predicted)
 
 
+def held_out_cut(problem: synthetic.Problem, score_of: Any, seed: int) -> float:
+    held_out = np.zeros(len(problem.train_labels))
+    train = sp.csr_matrix(problem.train)
+    for a, b in methods.inner_folds(problem.train_labels, seed):
+        held_out[b] = score_of(train[a], problem.train_labels[a], train[b])
+    return methods.best_cut(held_out, problem.train_labels)
+
+
+def test_the_baselines_with_a_cut_cut_their_own_scores_where_the_inner_folds_say(
+    problem: synthetic.Problem, answers: dict[str, methods.Answer]
+) -> None:
+    from sklearn.naive_bayes import BernoulliNB
+
+    assert methods.CUT_ARMS == {
+        "hcbr_cut": "hcbr",
+        "nb_cut": "nb",
+        "lr_cut": "lr",
+        "gbt_cut": "gbt",
+    }
+    alpha = float(answers["lr"].choice.removeprefix("alpha="))
+
+    def bayes(cases: Any, labels: Any, others: Any) -> Any:
+        joint = BernoulliNB().fit(cases, labels).predict_joint_log_proba(others)
+        return joint[:, 1] - joint[:, 0]
+
+    score_of = {
+        "nb_cut": bayes,
+        "lr_cut": lambda c, y, o: methods._logistic(alpha).fit(c, y).decision_function(o),
+        "gbt_cut": lambda c, y, o: methods._boosted(11).fit(c, y).predict(o, raw_score=True),
+    }
+    for arm, base in methods.CUT_ARMS.items():
+        assert np.array_equal(answers[arm].score, answers[base].score), arm
+        if arm == "hcbr_cut":
+            continue
+        cut = held_out_cut(problem, score_of[arm], 11)
+        prefix = f"alpha={alpha}," if arm == "lr_cut" else ""
+        assert answers[arm].choice == f"{prefix}cut={cut!r}", arm
+        assert np.array_equal(answers[arm].predicted, answers[arm].score > cut), arm
+        assert cut != 0.0
+
+
+def test_the_penalty_is_chosen_on_cases_held_out() -> None:
+    noisy = by_condition("label_noise", seed=4)["flipped=0.3"]
+    train, labels = sp.csr_matrix(noisy.train), noisy.train_labels
+
+    def area(alpha: float, fitted_on: np.ndarray, scored_on: np.ndarray) -> float:
+        model = methods._logistic(alpha).fit(train[fitted_on], labels[fitted_on])
+        return float(roc_auc_score(labels[scored_on], model.decision_function(train[scored_on])))
+
+    held_out = methods.choose(methods.LR_GRID, area, labels, 4)
+    in_sample = methods.choose(methods.LR_GRID, lambda alpha, a, _: area(alpha, a, a), labels, 4)
+    assert held_out != in_sample  # or the problem would not tell the two apart
+    answers = methods.set_arms(noisy.train, labels, noisy.test, 4, ["lr", "lr_cut"])
+    assert answers["lr"].choice == f"alpha={held_out}"
+    assert answers["lr_cut"].choice.startswith(f"alpha={held_out},cut=")
+
+
+def test_the_score_of_naive_bayes_keeps_the_order_of_the_cases() -> None:
+    from sklearn.naive_bayes import BernoulliNB
+
+    wide = by_condition("copies", seed=9)["kind=signal,copies=100"]
+    answer = methods.set_arms(wide.train, wide.train_labels, wide.test, 9, ["nb"])["nb"]
+    model = BernoulliNB().fit(wide.train, wide.train_labels)
+    probability = model.predict_proba(wide.test)[:, 1]
+    assert np.isin(probability, [0.0, 1.0]).mean() > 0.1  # what the score must not be
+    joint = model.predict_joint_log_proba(wide.test)
+    assert np.array_equal(answer.score, joint[:, 1] - joint[:, 0])
+    assert len(np.unique(answer.score)) > len(np.unique(probability))
+    assert np.array_equal(answer.predicted, model.predict(wide.test))
+    assert np.array_equal(answer.predicted, answer.score > 0)
+
+
+def test_the_score_of_the_boosted_trees_is_the_sum_of_the_trees(
+    problem: synthetic.Problem, answers: dict[str, methods.Answer]
+) -> None:
+    model = methods._boosted(11).fit(sp.csr_matrix(problem.train), problem.train_labels)
+    assert (model.n_estimators, model.random_state, methods.TREES) == (100, 11, 100)
+    assert np.array_equal(
+        answers["gbt"].score, model.predict(sp.csr_matrix(problem.test), raw_score=True)
+    )
+    assert answers["gbt"].score.min() < 0 < 1 < answers["gbt"].score.max()
+    assert np.array_equal(answers["gbt"].predicted, answers["gbt"].score > 0)
+
+
+def test_a_warning_of_an_arm_is_not_swallowed() -> None:
+    def answer() -> methods.Answer:
+        warnings.warn("something else", UserWarning, stacklevel=1)
+        return methods.Answer(np.zeros(2, np.int8), np.zeros(2))
+
+    with pytest.warns(UserWarning, match="something else"):
+        methods._timed(answer)
+
+
 def test_the_set_arms_take_the_training_cases_in_the_order_given(
     problem: synthetic.Problem,
 ) -> None:
@@ -408,7 +512,7 @@ def test_an_unknown_arm_is_refused(problem: synthetic.Problem) -> None:
 def test_the_logistic_arm_chooses_its_penalty_on_the_inner_folds(
     problem: synthetic.Problem, answers: dict[str, methods.Answer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert methods.LR_GRID == (100.0, 10.0, 1.0, 0.1)
+    assert methods.LR_GRID == (100.0, 10.0, 1.0, 0.1, 0.01)
     assert answers["lr"].choice in {f"alpha={a}" for a in methods.LR_GRID}
     monkeypatch.setattr(methods, "LR_GRID", (1e6,))
     weak = methods.set_arms(problem.train, problem.train_labels, problem.test, 11, ["lr"])["lr"]
@@ -435,7 +539,7 @@ def test_every_table_arm_answers_every_row(
     table_answers: dict[str, methods.Answer],
 ) -> None:
     assert tuple(table_answers) == methods.TABLE_ARMS
-    assert len(methods.TABLE_ARMS) == 14
+    assert len(methods.TABLE_ARMS) == 17
     for answer in table_answers.values():
         assert answer.predicted.shape == answer.score.shape == (len(table[2]),)
         assert answer.predicted.dtype == np.int8
@@ -466,7 +570,9 @@ def test_the_baselines_on_sets_see_the_sets_hcbr_sees(
     table_answers: dict[str, methods.Answer],
 ) -> None:
     train, test = methods.encode(methods.cells(table[0]), methods.cells(table[2]), methods.BINS)
-    direct = methods.set_arms(train, table[1], test, 21, ["hcbr", "hcbr_cut", "nb", "lr"])
+    direct = methods.set_arms(
+        train, table[1], test, 21, ["hcbr", "hcbr_cut", "nb", "nb_cut", "lr", "lr_cut"]
+    )
     for arm, answer in direct.items():
         assert np.array_equal(answer.predicted, table_answers[arm].predicted)
         assert np.array_equal(answer.score, table_answers[arm].score)
@@ -509,6 +615,58 @@ def test_the_encoder_is_learned_on_the_training_rows_only(
     for arm in methods.TABLE_ARMS:
         assert np.array_equal(fewer[arm].score, table_answers[arm].score[:15]), arm
         assert np.array_equal(fewer[arm].predicted, table_answers[arm].predicted[:15]), arm
+
+
+def test_the_arms_on_the_columns_are_what_the_protocol_says(
+    table: tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray],
+    table_answers: dict[str, methods.Answer],
+) -> None:
+    from sklearn.pipeline import Pipeline
+
+    plain_train, plain_test = methods._plain(table[0]), methods._plain(table[2])
+    numbers, categories = methods.split_columns(plain_train)
+    forest = methods._forest(numbers, categories, 21).fit(plain_train, table[1])
+    assert forest.steps[-1][1].n_estimators == methods.FOREST_TREES == 300
+    assert forest.steps[-1][1].random_state == 21
+    assert np.array_equal(table_answers["rf"].score, forest.predict_proba(plain_test)[:, 1])
+    assert np.array_equal(table_answers["rf"].predicted, forest.predict(plain_test))
+
+    logistic = methods._raw_logistic(numbers, categories)(1.0)
+    assert isinstance(logistic, Pipeline)  # fitted again on the rows of each inner fold
+    settings = logistic.get_params()
+    kinds = {type(v).__name__: v for v in settings.values()}
+    assert kinds["SimpleImputer"].strategy == "median"
+    assert kinds["SimpleImputer"].add_indicator is True
+    assert "StandardScaler" in kinds
+    assert kinds["OneHotEncoder"].min_frequency == methods.RARE_CATEGORY == 10
+    assert kinds["OneHotEncoder"].handle_unknown == "infrequent_if_exist"
+    assert kinds["LogisticRegression"].alpha == 1.0
+    alpha = float(table_answers["lr_raw"].choice.removeprefix("alpha="))
+    fitted = methods._raw_logistic(numbers, categories)(alpha).fit(plain_train, table[1])
+    assert np.array_equal(table_answers["lr_raw"].score, fitted.decision_function(plain_test))
+
+    for arm, base in methods.CUT_ARMS.items():
+        assert np.array_equal(table_answers[arm].score, table_answers[base].score), arm
+        cut = float(table_answers[arm].choice.split("cut=")[1])
+        assert np.array_equal(table_answers[arm].predicted, table_answers[arm].score > cut)
+    assert table_answers["lr_cut"].choice.startswith(table_answers["lr"].choice + ",cut=")
+
+
+def test_the_answers_do_not_depend_on_the_categories_the_whole_table_declares(
+    table: tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray],
+    table_answers: dict[str, methods.Answer],
+) -> None:
+    def redeclared(frame: pd.DataFrame) -> pd.DataFrame:
+        frame = frame.copy()
+        for name in ("kind", "code"):
+            more = [*frame[name].cat.categories[::-1], frame[name].cat.categories[0] * 3]
+            frame[name] = frame[name].cat.set_categories(more)
+        return frame
+
+    again = methods.table_arms(redeclared(table[0]), table[1], redeclared(table[2]), 21)
+    for arm in methods.TABLE_ARMS:
+        assert np.array_equal(again[arm].score, table_answers[arm].score), arm
+        assert np.array_equal(again[arm].predicted, table_answers[arm].predicted), arm
 
 
 def test_cells_keeps_numbers_and_writes_categories_as_text() -> None:
@@ -623,6 +781,48 @@ def test_the_constants_of_the_run_are_those_of_the_protocol() -> None:
     assert run.synthetic_arms("order") == (*methods.SET_ARMS, "hcbr_20")
 
 
+def test_the_generator_of_a_family_is_seeded_by_its_rank_and_the_seed() -> None:
+    assert synthetic.FAMILIES == ("cut", "xor", "label_noise", "order", "dimension", "copies")
+    for rank, family in enumerate(synthetic.FAMILIES):
+        drawn = synthetic._generator(family, 5).random(4)
+        assert np.array_equal(drawn, np.random.default_rng([rank, 5]).random(4))
+
+
+def test_uncommitted_changes_are_seen(tmp_path: Path) -> None:
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *arguments],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    (tmp_path / "kept").write_text("a")
+    git("add", "-A")
+    git("commit", "-q", "-m", "first")
+    assert run.uncommitted_changes(tmp_path) is False
+    (tmp_path / "kept").write_text("b")
+    assert run.uncommitted_changes(tmp_path) is True
+    git("commit", "-q", "-a", "-m", "second")
+    (tmp_path / "new").write_text("c")
+    assert run.uncommitted_changes(tmp_path) is True
+
+
+def test_a_commit_made_during_the_run_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heads = iter(["before", "after"])
+    monkeypatch.setattr(run, "_git", lambda *_, **__: next(heads))
+    monkeypatch.setattr(run, "uncommitted_changes", lambda: False)
+    monkeypatch.setattr(run, "run", lambda *_: [])
+    monkeypatch.setattr(run, "partition", lambda *_: {})
+    monkeypatch.setattr(stress_data, "cached", lambda name: None)
+    assert run.main(["--output", str(tmp_path)]) == 0
+    described = json.loads((tmp_path / "run.json").read_text())
+    assert (described["commit"], described["uncommitted_changes"]) == ("before", True)
+
+
 def test_the_folds_of_a_repetition_hold_every_row_once() -> None:
     labels = (np.arange(90) % 5 == 0).astype(np.int8)
     folds = run.splits(labels, 2000)
@@ -638,6 +838,48 @@ def test_the_folds_of_a_repetition_hold_every_row_once() -> None:
         for a, b in zip(folds, again, strict=True)
     )
     assert any(not np.array_equal(a[1], b[1]) for a, b in zip(folds, other, strict=True))
+
+
+def test_an_arm_is_given_the_rows_of_the_fold_with_their_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = run.made_up("quick_a")
+    given = []
+
+    def record(
+        train: pd.DataFrame, labels: np.ndarray, test: pd.DataFrame, seed: int
+    ) -> dict[str, Any]:
+        given.append((train.index.to_numpy(), labels, test.index.to_numpy(), seed))
+        return {}
+
+    monkeypatch.setattr(methods, "table_arms", record)
+    assert run.tabarena_repetition("quick_a", "noise", 9000, "quick") == []
+    folds = run.splits(data.labels, 9000)
+    assert len(given) == len(folds) == 3
+    for (rows, labels, held_out, seed), (train, test) in zip(given, folds, strict=True):
+        assert np.array_equal(rows, train)
+        assert np.array_equal(labels, data.labels[train])
+        assert not np.array_equal(labels, data.labels[np.sort(train)])
+        assert np.array_equal(held_out, test)
+        assert seed == 9000
+
+
+def test_a_made_up_problem_is_answered_as_generated(monkeypatch: pytest.MonkeyPatch) -> None:
+    given = []
+
+    def record(train: Any, labels: np.ndarray, test: Any, seed: int, arms: Any) -> dict[str, Any]:
+        given.append((train, labels, test, seed, tuple(arms)))
+        return {}
+
+    monkeypatch.setattr(methods, "set_arms", record)
+    assert run.synthetic_repetition("order", "decision", 9100, "quick") == []
+    problems = list(synthetic.problems("order", 9100, SMALL))
+    assert len(given) == len(problems) == 3
+    for (train, labels, test, seed, arms), problem in zip(given, problems, strict=True):
+        assert (sp.csr_array(train) != problem.train).nnz == 0
+        assert np.array_equal(labels, problem.train_labels)
+        assert (sp.csr_array(test) != problem.test).nnz == 0
+        assert (seed, arms) == (9100, run.synthetic_arms("order"))
 
 
 def test_the_training_order_is_drawn_for_the_fold() -> None:
@@ -710,9 +952,9 @@ def test_a_quick_run_is_complete_and_reports(quick_results: Path, tmp_path: Path
     spec = report.quick_spec()
     tabarena = report.read(quick_results / "tabarena.csv.xz")
     made_up = report.read(quick_results / "synthetic.csv.xz")
-    assert len(tabarena) == 2 * 4 * 3 * 14
+    assert len(tabarena) == 2 * 4 * 3 * 17
     conditions = sum(len(synthetic.conditions(f, SMALL)) for f in synthetic.FAMILIES)
-    assert len(made_up) == (conditions * 8 + 3) * 4
+    assert len(made_up) == (conditions * 11 + 3) * 4
     report.check_tabarena(tabarena, spec)
     report.check_synthetic(made_up, spec)
     described = json.loads((quick_results / "run.json").read_text())
@@ -779,11 +1021,41 @@ def test_the_timing_pass_keeps_seconds_only(tmp_path: Path) -> None:
     assert run.main(["--quick", "--timing", "--output", str(tmp_path)]) == 0
     lines = (tmp_path / "timing.csv").read_text().splitlines()
     assert lines[0] == "dataset,n_train,n_test,arm,seconds"
-    assert len(lines) == 1 + 2 * 14
+    assert len(lines) == 1 + 2 * 17
     assert [p.name for p in tmp_path.iterdir()] == ["timing.csv"]
 
 
 # --- the report ---------------------------------------------------------------------------------
+
+
+def test_the_comparisons_are_those_of_the_protocol_in_its_order() -> None:
+    assert report.PAIRS == (
+        ("hcbr", "gbt"),
+        ("hcbr", "rf"),
+        ("hcbr", "lr_raw"),
+        ("hcbr", "lr"),
+        ("hcbr", "nb"),
+        ("hcbr", "hcbr_0"),
+        ("hcbr", "hcbr_raw"),
+        ("hcbr_cv", "gbt"),
+        ("hcbr_cv", "hcbr"),
+        ("hcbr_cut", "hcbr"),
+        ("hcbr_5", "hcbr"),
+        ("hcbr_same", "hcbr"),
+        ("hcbr_b4", "hcbr"),
+        ("hcbr_b64", "hcbr"),
+        ("lr", "lr_raw"),
+    )
+    assert report.CUT_PAIRS == (
+        ("hcbr_cut", "gbt_cut"),
+        ("hcbr_cut", "lr_cut"),
+        ("hcbr_cut", "nb_cut"),
+    )
+    assert (
+        *((a, b, "auc") for a, b in report.PAIRS[:7]),
+        ("hcbr_cut", "hcbr", "mcc"),
+        *((a, b, "mcc") for a, b in report.CUT_PAIRS),
+    ) == report.PER_DATASET
 
 
 def test_the_rule_of_a_resolved_difference() -> None:
@@ -799,6 +1071,10 @@ def test_the_rule_of_a_resolved_difference() -> None:
     just_below = 2.99 * sigma / np.sqrt(10)
     assert report.difference(noise, np.full(10, just_below)).favours == 0
     assert report.difference(noise, np.full(10, 3.01 * sigma / np.sqrt(10))).resolved
+    # Large enough, and not three standard errors from zero.
+    wide = np.array([0.0, 0.2] * 5)
+    assert report.difference(wide, np.full(10, 0.05)).z == pytest.approx(1.5, abs=0.01)
+    assert not report.difference(wide, np.full(10, 0.05)).resolved
     assert not report.difference(np.array([0.0, 0.0001] * 5), np.full(10, 0.009)).resolved
     assert report.difference(np.array([0.0, 0.0001] * 5), np.full(10, 0.011)).resolved
     # The standard error uses the number of decision repetitions.
@@ -873,10 +1149,17 @@ def test_a_comparison_is_the_first_minus_the_second_seed_by_seed() -> None:
 
 
 def tabarena_scores(
-    spec: report.Spec, gaps: dict[tuple[str, str], list[float]]
+    spec: report.Spec, gaps: dict[tuple[str, str], list[float]], metric: str | None = None
 ) -> dict[str, report.Values]:
     """Scores in which each arm sits at 0.5 on every dataset, but for the gaps given: the first
-    arm of a pair is above the second by the gap of each dataset, in both metrics."""
+    arm of a pair is above the second by the gap of each dataset. In one metric when one is
+    named, the other staying flat; in both otherwise."""
+    if metric is not None:
+        other = "mcc" if metric == "auc" else "auc"
+        return {
+            metric: tabarena_scores(spec, gaps)["auc"],
+            other: tabarena_scores(spec, {})["auc"],
+        }
     names = list(spec.datasets)
     jitter = np.array([0.001, -0.001] * 5)
     scores: report.Values = {}
@@ -919,6 +1202,17 @@ def test_the_predictions_on_the_datasets_count_resolved_differences() -> None:
     balanced_only = [0.1 if n not in unbalanced else 0.0 for n in names]
     assert held({("hcbr_cut", "hcbr"): eight})["T3"] == (True, "8 of 15")
     assert held({("hcbr_cut", "hcbr"): balanced_only})["T3"] == (False, "0 of 15")
+
+    # Each prediction reads its own metric: T1, T2 and T4 the area, T3 the MCC.
+    everything = {
+        ("gbt", "hcbr"): [0.1] * 30,
+        ("lr", "hcbr"): [0.1] * 30,
+        ("hcbr_cut", "hcbr"): [0.1] * 30,
+        ("hcbr_raw", "hcbr"): [-0.1] * 30,
+    }
+    for metric, expected in (("auc", ["T1", "T2", "T4"]), ("mcc", ["T3"])):
+        found = report.tabarena_predictions(tabarena_scores(spec, everything, metric), spec)
+        assert [p.name for p in found if p.held] == expected
 
 
 def synthetic_scores(overrides: dict[tuple[str, str, str], float]) -> report.Values:
@@ -1066,8 +1360,129 @@ def test_folds_that_do_not_hold_the_dataset_are_refused(quick_results: Path) -> 
             moved.append(dict(e, tp=e["tp"] + 1, tn=e["tn"] - 1))
         else:
             moved.append(e)
-    with pytest.raises(report.ReportError, match=r"class 1|same cases"):
+    with pytest.raises(report.ReportError, match=r"class 1|same cases|a fold of"):
         report.check_tabarena(moved, spec)
+
+
+def test_folds_that_are_not_a_third_of_each_class_are_refused(quick_results: Path) -> None:
+    spec = report.quick_spec()
+    tabarena = report.read(quick_results / "tabarena.csv.xz")
+    target = (tabarena[0]["dataset"], tabarena[0]["set"], tabarena[0]["seed"])
+    uneven = []
+    for e in tabarena:
+        step = {0: 1, 1: -1}.get(e["fold"], 0)
+        if (e["dataset"], e["set"], e["seed"]) == target and step:
+            e = dict(e, tn=e["tn"] + step, n_test=e["n_test"] + step, n_train=e["n_train"] - step)
+        uneven.append(e)
+    with pytest.raises(report.ReportError, match="a fold of 61 rows of a class of 180"):
+        report.check_tabarena(uneven, spec)
+
+
+def test_an_area_that_is_not_one_is_refused(quick_results: Path) -> None:
+    spec = report.quick_spec()
+    tabarena = report.read(quick_results / "tabarena.csv.xz")
+    for area in (7.5, -0.1, float("nan")):
+        with pytest.raises(report.ReportError, match="between 0 and 1"):
+            report.check_tabarena(change(tabarena, 3, auc=area), spec)
+
+
+def test_conditions_that_do_not_answer_one_sample_are_refused(quick_results: Path) -> None:
+    spec = report.quick_spec()
+    made_up = report.read(quick_results / "synthetic.csv.xz")
+    first = next(e for e in made_up if e["dataset"] == "copies" and e["tn"] > 0)
+    target = (first["condition"], first["set"], first["seed"])
+    other = [
+        dict(e, tp=e["tp"] + 1, tn=e["tn"] - 1)
+        if e["dataset"] == "copies" and (e["condition"], e["set"], e["seed"]) == target and e["tn"]
+        else e
+        for e in made_up
+    ]
+    with pytest.raises(report.ReportError, match=r"conditions of one sample|same cases"):
+        report.check_synthetic(other, spec)
+    report.check_synthetic(made_up, spec)
+
+
+def test_a_description_that_is_not_of_this_run_is_refused(
+    quick_results: Path, tmp_path: Path
+) -> None:
+    for name in ("tabarena.csv.xz", "synthetic.csv.xz", "partition.json", "run.json"):
+        (tmp_path / name).write_bytes((quick_results / name).read_bytes())
+    spec = report.quick_spec()
+    report.report(tmp_path, spec)
+    described = json.loads((quick_results / "run.json").read_text())
+    others = {
+        "seeds": {"noise": [1, 2], "decision": [3, 4]},
+        "synthetic_seeds": {"noise": [1, 2], "decision": [3, 4]},
+        "table_arms": described["table_arms"][:-1],
+        "set_arms": [*described["set_arms"], "rf"],
+        "datasets": ["quick_b", "quick_a"],
+        "families": described["families"][::-1],
+        "n_splits": 5,
+    }
+    for field, value in others.items():
+        (tmp_path / "run.json").write_text(json.dumps({**described, field: value}))
+        with pytest.raises(report.ReportError, match=f"other {field}"):
+            report.report(tmp_path, spec)
+    (tmp_path / "run.json").write_text(json.dumps(described))
+    partition = json.loads((quick_results / "partition.json").read_text())
+    (tmp_path / "partition.json").write_text(json.dumps({"quick_a": partition["quick_a"]}))
+    with pytest.raises(report.ReportError, match="partitions"):
+        report.report(tmp_path, spec)
+    (tmp_path / "partition.json").write_text(json.dumps(partition))
+    (tmp_path / "timing.csv").write_text(
+        "dataset,n_train,n_test,arm,seconds\nquick_a,160,80,hcbr,0.001\n"
+    )
+    with pytest.raises(report.ReportError, match="seconds"):
+        report.report(tmp_path, spec)
+    assert run.main(["--quick", "--timing", "--output", str(tmp_path)]) == 0
+    assert "## Seconds" in report.report(tmp_path, spec)
+
+
+def test_the_full_description_must_be_of_the_list_of_datasets_of_this_tree() -> None:
+    spec = report.full_spec()
+    described = {
+        "scale": "full",
+        "uncommitted_changes": False,
+        "datasets": list(spec.datasets),
+        "families": list(synthetic.FAMILIES),
+        "table_arms": list(methods.TABLE_ARMS),
+        "set_arms": list(methods.SET_ARMS),
+        "n_splits": 3,
+        "seeds": {k: list(v) for k, v in run.SEEDS.items()},
+        "synthetic_seeds": {k: list(v) for k, v in run.SYNTHETIC_SEEDS.items()},
+    }
+    with pytest.raises(report.ReportError, match="other datasets_list_sha256"):
+        report.check_run({**described, "datasets_list_sha256": "0" * 64}, spec)
+    import hashlib
+
+    listed = hashlib.sha256(stress_data.MANIFEST.read_bytes()).hexdigest()
+    report.check_run({**described, "datasets_list_sha256": listed}, spec)
+
+
+def test_the_datasets_where_two_arms_are_the_same_are_named() -> None:
+    def entry(dataset: str, arm: str, fold: int, tp: int) -> dict[str, Any]:
+        return {
+            "dataset": dataset,
+            "set": "noise",
+            "seed": 1,
+            "fold": fold,
+            "arm": arm,
+            "tp": tp,
+            "fp": 0,
+            "fn": 0,
+            "tn": 1,
+            "auc": 0.5,
+        }
+
+    lines = [
+        *(entry("same", arm, fold, 2) for arm in ("a", "b", "c") for fold in (0, 1)),
+        *(entry("differs", "a", fold, 2) for fold in (0, 1)),
+        entry("differs", "b", 0, 2),
+        entry("differs", "b", 1, 3),
+    ]
+    assert report.same_answers(lines, "a", "b") == ["same"]
+    lines[0]["auc"] = 0.6
+    assert report.same_answers(lines, "a", "b") == []
 
 
 def test_a_report_needs_a_run_of_its_scale_from_a_clean_commit(

@@ -39,14 +39,29 @@ OTHER_BINS = (4, 64)
 #: What ``hcbr_cv`` chooses among, from the simplest: (intervals, epochs).
 HCBR_GRID = tuple((bins, epochs) for bins in (4, 16, 64) for epochs in (0, 1, 5))
 #: What the logistic regressions choose their penalty among, from the strongest.
-LR_GRID = (100.0, 10.0, 1.0, 0.1)
+LR_GRID = (100.0, 10.0, 1.0, 0.1, 0.01)
 #: Folds a method cuts its training cases into to choose a setting or a cut.
 INNER_FOLDS = 3
 TREES = 100
 FOREST_TREES = 300
 RARE_CATEGORY = 10
 
-SET_ARMS = ("hcbr", "hcbr_0", "hcbr_5", "hcbr_same", "hcbr_cut", "nb", "lr", "gbt")
+SET_ARMS = (
+    "hcbr",
+    "hcbr_0",
+    "hcbr_5",
+    "hcbr_same",
+    "hcbr_cut",
+    "nb",
+    "nb_cut",
+    "lr",
+    "lr_cut",
+    "gbt",
+    "gbt_cut",
+)
+#: The arms that answer class 1 above a cut chosen on the training cases, and the arm whose
+#: scores each of them cuts.
+CUT_ARMS = {"hcbr_cut": "hcbr", "nb_cut": "nb", "lr_cut": "lr", "gbt_cut": "gbt"}
 #: The arms a table is answered with, in the order of the report.
 TABLE_ARMS = (
     "hcbr",
@@ -59,10 +74,13 @@ TABLE_ARMS = (
     "hcbr_b64",
     "hcbr_cv",
     "nb",
+    "nb_cut",
     "lr",
+    "lr_cut",
     "lr_raw",
     "rf",
     "gbt",
+    "gbt_cut",
 )
 HCBR_SETTINGS: dict[str, tuple[str, int]] = {
     "hcbr": ("all_cases", 1),
@@ -162,18 +180,25 @@ def _hcbr(train: sp.csr_matrix, labels: Labels, policy: str, epochs: int) -> HCB
 
 
 def _timed(answer: Callable[[], Answer]) -> Answer:
-    """Run an arm, counting its seconds and the fits that did not converge."""
+    """Run an arm, counting its seconds and the fits that did not converge.
+
+    Any other warning is given again once the arm is done.
+    """
     start = time.perf_counter()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
         result = answer()
+    seconds = time.perf_counter() - start
     unconverged = sum(issubclass(w.category, ConvergenceWarning) for w in caught)
+    for w in caught:
+        if not issubclass(w.category, ConvergenceWarning):
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
     return Answer(
         result.predicted.astype(np.int8),
         result.score.astype(np.float64),
         result.choice,
         unconverged,
-        time.perf_counter() - start,
+        seconds,
     )
 
 
@@ -181,21 +206,96 @@ def _logistic(alpha: float) -> LogisticRegression:
     return LogisticRegression(alpha=alpha, solver="lbfgs", max_iter=1000)
 
 
-def _fit_logistic(
-    build: Callable[[float], Any],
+ScoreOf = Callable[[Any, Labels, Any], npt.NDArray[np.float64]]
+Rows = Callable[[Any, Any], Any]
+
+
+def _with_cut(
+    score_of: ScoreOf,
     train: Any,
     labels: Labels,
     test: Any,
     seed: int,
-    rows: Callable[[Any, Any], Any],
+    rows: Rows,
+    choice: str = "",
 ) -> Answer:
+    """Answer class 1 above a cut chosen on the training cases.
+
+    ``score_of(cases, labels, others)`` fits on ``cases`` and scores ``others``. Each training
+    case is scored by a fit on the two inner folds that do not hold it, and the cut is the one
+    with the best MCC on those scores. The scores of the cases to answer come from a fit on all
+    the training cases.
+    """
+    held_out = np.zeros(len(labels))
+    for a, b in inner_folds(labels, seed):
+        held_out[b] = score_of(rows(train, a), labels[a], rows(train, b))
+    cut = best_cut(held_out, labels)
+    score = score_of(train, labels, test)
+    return Answer((score > cut).astype(np.int8), score, f"{choice}cut={cut!r}")
+
+
+def _hcbr_score(train: Any, labels: Labels, test: Any) -> npt.NDArray[np.float64]:
+    support: npt.NDArray[np.float64] = _hcbr(
+        train, labels, *HCBR_SETTINGS["hcbr"]
+    ).decision_function(test)
+    return support
+
+
+def _log_odds(model: BernoulliNB, cases: Any) -> npt.NDArray[np.float64]:
+    """Return the log-odds of class 1.
+
+    Not the probability: with many features it rounds to exactly 0 or 1, and the cases it
+    rounds together lose their order.
+    """
+    joint = model.predict_joint_log_proba(cases)
+    odds: npt.NDArray[np.float64] = joint[:, 1] - joint[:, 0]
+    return odds
+
+
+def _bayes_score(train: Any, labels: Labels, test: Any) -> npt.NDArray[np.float64]:
+    return _log_odds(BernoulliNB().fit(train, labels), test)
+
+
+def _margin(model: LGBMClassifier, cases: Any) -> npt.NDArray[np.float64]:
+    """Return the sum of the trees, which the probability is a rounding of."""
+    return np.asarray(model.predict(cases, raw_score=True), dtype=np.float64)
+
+
+def _boosted_score(seed: int) -> ScoreOf:
+    return lambda train, labels, test: _margin(_boosted(seed).fit(train, labels), test)
+
+
+def _choose_penalty(
+    build: Callable[[float], Any], train: Any, labels: Labels, seed: int, rows: Rows
+) -> float:
     def evaluate(alpha: float, a: npt.NDArray[np.intp], b: npt.NDArray[np.intp]) -> float:
         model = build(alpha).fit(rows(train, a), labels[a])
         return float(roc_auc_score(labels[b], model.decision_function(rows(train, b))))
 
-    alpha = choose(LR_GRID, evaluate, labels, seed)
+    return choose(LR_GRID, evaluate, labels, seed)
+
+
+def _fit_logistic(
+    build: Callable[[float], Any], train: Any, labels: Labels, test: Any, seed: int, rows: Rows
+) -> Answer:
+    alpha = _choose_penalty(build, train, labels, seed, rows)
     model = build(alpha).fit(train, labels)
     return Answer(model.predict(test), model.decision_function(test), f"alpha={alpha}")
+
+
+def _fit_logistic_with_cut(
+    build: Callable[[float], Any], train: Any, labels: Labels, test: Any, seed: int, rows: Rows
+) -> Answer:
+    """Choose the penalty as ``lr`` does, then the cut at that penalty."""
+    alpha = _choose_penalty(build, train, labels, seed, rows)
+
+    def score_of(cases: Any, their_labels: Labels, others: Any) -> npt.NDArray[np.float64]:
+        scores: npt.NDArray[np.float64] = (
+            build(alpha).fit(cases, their_labels).decision_function(others)
+        )
+        return scores
+
+    return _with_cut(score_of, train, labels, test, seed, rows, f"alpha={alpha},")
 
 
 def _boosted(seed: int) -> LGBMClassifier:
@@ -224,36 +324,34 @@ def set_arms(
         model = _hcbr(train, labels, policy, epochs)
         return Answer(model.predict(test), model.decision_function(test))
 
-    def cut_answer() -> Answer:
-        held_out = np.zeros(len(labels))
-        for a, b in inner_folds(labels, seed):
-            held_out[b] = _hcbr(train[a], labels[a], *HCBR_SETTINGS["hcbr"]).decision_function(
-                train[b]
-            )
-        cut = best_cut(held_out, labels)
-        score = _hcbr(train, labels, *HCBR_SETTINGS["hcbr"]).decision_function(test)
-        return Answer((score > cut).astype(np.int8), score, f"cut={cut!r}")
+    def take(cases: Any, rows: Any) -> Any:
+        return cases[rows]
 
     def bayes_answer() -> Answer:
         model = BernoulliNB().fit(train, labels)
-        return Answer(model.predict(test), model.predict_proba(test)[:, 1])
+        return Answer(model.predict(test), _log_odds(model, test))
 
     def boosted_answer() -> Answer:
         model = _boosted(seed).fit(train, labels)
-        return Answer(np.asarray(model.predict(test)), np.asarray(model.predict_proba(test))[:, 1])
+        return Answer(np.asarray(model.predict(test)), _margin(model, test))
+
+    with_cut: dict[str, Callable[[], Answer]] = {
+        "hcbr_cut": lambda: _with_cut(_hcbr_score, train, labels, test, seed, take),
+        "nb_cut": lambda: _with_cut(_bayes_score, train, labels, test, seed, take),
+        "lr_cut": lambda: _fit_logistic_with_cut(_logistic, train, labels, test, seed, take),
+        "gbt_cut": lambda: _with_cut(_boosted_score(seed), train, labels, test, seed, take),
+    }
 
     for arm in arms:
         if arm in HCBR_SETTINGS:
             policy, epochs = HCBR_SETTINGS[arm]
             answers[arm] = _timed(lambda p=policy, e=epochs: hcbr_answer(p, e))  # type: ignore[misc]
-        elif arm == "hcbr_cut":
-            answers[arm] = _timed(cut_answer)
+        elif arm in with_cut:
+            answers[arm] = _timed(with_cut[arm])
         elif arm == "nb":
             answers[arm] = _timed(bayes_answer)
         elif arm == "lr":
-            answers[arm] = _timed(
-                lambda: _fit_logistic(_logistic, train, labels, test, seed, lambda m, i: m[i])
-            )
+            answers[arm] = _timed(lambda: _fit_logistic(_logistic, train, labels, test, seed, take))
         elif arm == "gbt":
             answers[arm] = _timed(boosted_answer)
         else:
@@ -418,7 +516,7 @@ def table_arms(
         return encoded[bins]
 
     answers: dict[str, Answer] = {}
-    shared = [arm for arm in arms if arm in SET_ARMS and arm != "gbt"]
+    shared = [arm for arm in arms if arm in SET_ARMS and arm not in ("gbt", "gbt_cut")]
     if shared:
         answers.update(set_arms(*_around(sets(BINS), labels), seed, shared))
 
@@ -448,7 +546,7 @@ def table_arms(
     if "hcbr_cv" in arms:
         answers["hcbr_cv"] = _timed(chosen)
 
-    if {"lr_raw", "rf", "gbt"} & set(arms):
+    if {"lr_raw", "rf", "gbt", "gbt_cut"} & set(arms):
         plain_train, plain_test = _plain(train), _plain(test)
         numbers, categories = split_columns(plain_train)
 
@@ -459,7 +557,13 @@ def table_arms(
         def boosted_answer() -> Answer:
             a, b = _for_boosting(plain_train, plain_test, categories)
             model = _boosted(seed).fit(a, labels)
-            return Answer(np.asarray(model.predict(b)), np.asarray(model.predict_proba(b))[:, 1])
+            return Answer(np.asarray(model.predict(b)), _margin(model, b))
+
+        def boosted_cut_answer() -> Answer:
+            a, b = _for_boosting(plain_train, plain_test, categories)
+            return _with_cut(
+                _boosted_score(seed), a, labels, b, seed, lambda frame, i: frame.iloc[i]
+            )
 
         if "lr_raw" in arms:
             answers["lr_raw"] = _timed(
@@ -476,6 +580,8 @@ def table_arms(
             answers["rf"] = _timed(forest_answer)
         if "gbt" in arms:
             answers["gbt"] = _timed(boosted_answer)
+        if "gbt_cut" in arms:
+            answers["gbt_cut"] = _timed(boosted_cut_answer)
     return {arm: answers[arm] for arm in arms}
 
 
