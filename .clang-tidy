@@ -1,0 +1,55 @@
+---
+# Everything that finds bugs is on; the exclusions are style rules this code base does not follow,
+# each with its reason.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -misc-non-private-member-variables-in-classes,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity
+# Why each one is off:
+#   easily-swappable-parameters   fires on every (rows, cols)-shaped signature; strong id types
+#                                 (FeatureId, CaseId, ElementId) are how this code prevents swaps
+#   *magic-numbers                tests are made of literal expectations
+#   pro-bounds-*                  flat CSR arrays are indexed by design; the hardened standard
+#                                 library and the sanitizers check those accesses at run time
+#   non-private-member-variables  plain aggregates are the right type for results and options
+#   use-trailing-return-type      a style, not a defect
+#   identifier-length             i, j, e, x mirror the paper's notation
+#   function-cognitive-complexity Catch2's TEST_CASE bodies trip it
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/(include/hcbr|src|apps|tests|bench)/.*'
+FormatStyle: file
+CheckOptions:
+  - { key: readability-identifier-naming.NamespaceCase, value: lower_case }
+  - { key: readability-identifier-naming.ClassCase, value: CamelCase }
+  - { key: readability-identifier-naming.StructCase, value: CamelCase }
+  - { key: readability-identifier-naming.EnumCase, value: CamelCase }
+  - { key: readability-identifier-naming.EnumConstantCase, value: lower_case }
+  - { key: readability-identifier-naming.TypeAliasCase, value: CamelCase }
+  - { key: readability-identifier-naming.TemplateParameterCase, value: CamelCase }
+  - { key: readability-identifier-naming.ConceptCase, value: CamelCase }
+  - { key: readability-identifier-naming.FunctionCase, value: lower_case }
+  - { key: readability-identifier-naming.VariableCase, value: lower_case }
+  - { key: readability-identifier-naming.ParameterCase, value: lower_case }
+  - { key: readability-identifier-naming.MemberCase, value: lower_case }
+  - { key: readability-identifier-naming.PrivateMemberSuffix, value: _ }
+  - { key: readability-identifier-naming.MacroDefinitionCase, value: UPPER_CASE }
+  - { key: misc-include-cleaner.IgnoreHeaders, value: 'catch2/.*' }
+...
