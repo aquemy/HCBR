@@ -23,6 +23,72 @@ cmake --workflow --preset tsan       # under ThreadSanitizer
 
 Each preset builds into `build/<preset>`; `cmake --list-presets` shows them all.
 
+## Python
+
+```
+pip install .
+```
+
+builds the package from a checkout (a C++23 compiler and CMake are needed; the other build tools
+are fetched). It requires Python 3.12 or later, NumPy, SciPy and scikit-learn, on Linux or macOS.
+
+`HCBRClassifier` is a scikit-learn estimator: it works with pipelines, cross-validation and
+`clone`, and can be pickled.
+
+```python
+>>> from hcbr import HCBRClassifier
+>>> X = [["sunny", "hot"], ["sunny", "mild"], ["rain", "mild"], ["rain", "cool"]]
+>>> y = ["stay", "stay", "go", "go"]
+>>> model = HCBRClassifier(random_state=0).fit(X, y)
+>>> model.predict([["rain", "hot"], ["sunny", "cool"]])
+array(['go', 'stay'], dtype='<U4')
+```
+
+A row is read as a set of features, in one of two ways:
+
+- **values** (arrays, lists and data frames): one feature per (column, value). Numbers, text and
+  other values are all categories; a missing value (NaN or None) gives no feature; a value never
+  seen in training is a feature the model knows nothing about. `n_bins` cuts columns of numbers
+  with many distinct values into intervals. `FeatureSetEncoder` is the transformer that does this.
+- **pattern** (sparse matrices): the features of a row are its columns with a non-zero entry.
+
+There is no `predict_proba`: the support is not a probability. `decision_function` returns the
+support, positive toward `classes_[1]`.
+
+`explain` says what a prediction is made of:
+
+```python
+>>> print(model.explain([["rain", "hot"]])[0])
+predicted 'go' (constraint_met)
+support -0.166667  (toward 'stay': 0.0555556, toward 'go': 0.222222)
+2 features, 0 unknown to the model, 2 elements met
+
+contribution   weight  in 'stay'    in 'go'  features
+   -0.222222   0.5000          0          2  x0='rain'
+  +0.0555556   0.5000          1          0  x1='hot'
+
+nearest training cases (share of this case they have in common)
+  row 0        'stay'       0.5000
+  row 2        'go'         0.5000
+  row 3        'go'         0.5000
+```
+
+Each line is one element of the partition: its contribution to the support, the share of the case
+it makes up, how many training cases of each class contain it, and the features it is made of.
+The same data is available as objects (`Explanation`, `Contribution`, `Neighbor`).
+
+For research use, the fitted model is exposed without copies: `model.model_` holds the partition
+and the strengths as read-only NumPy views of the C++ memory (`mu_0`, `mu_1`, `feature_map`,
+`case_elements_indptr`, ...), and `model.weights_` and `model.strengths_` give the matrix form
+of the paper, with `weights_ @ (strengths_[1] - strengths_[0])` the support of the training cases.
+
+Training follows the algorithm of the paper and is not guaranteed to converge or to help: see the
+notes in the docstring of `HCBRClassifier`, and compare `epochs=0` with your setting on held-out
+data.
+
+To work on the package: `uv sync --group dev` builds the extension and installs the tools, then
+`uv run pytest`, `uv run ruff check python` and `uv run mypy`.
+
 ## The `hcbr` command
 
 The `release` preset builds the command at `build/release/apps/hcbr`.
