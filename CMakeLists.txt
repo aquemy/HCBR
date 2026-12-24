@@ -46,7 +46,18 @@ configure_file(
 )
 
 add_library(
-  hcbr src/dataset.cpp src/error.cpp src/io.cpp src/partition.cpp src/version.cpp
+  hcbr
+  src/dataset.cpp
+  src/decision.cpp
+  src/error.cpp
+  src/io.cpp
+  src/metrics.cpp
+  src/model.cpp
+  src/partition.cpp
+  src/projection.cpp
+  src/strength.cpp
+  src/trainer.cpp
+  src/version.cpp
 )
 add_library(hcbr::hcbr ALIAS hcbr)
 target_compile_features(hcbr PUBLIC cxx_std_23)
@@ -57,6 +68,7 @@ target_include_directories(
          "$<INSTALL_INTERFACE:include>"
 )
 hcbr_set_warnings(hcbr)
+hcbr_set_strict_floating_point(hcbr)
 
 if(HCBR_BUILD_TESTS)
   enable_testing()
