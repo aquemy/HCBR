@@ -30,3 +30,4 @@ htmlcov/
 
 # Output of the study's code-path test: never a result
 /experiments/support_policy/results-quick/
+/experiments/stress/results-quick/
