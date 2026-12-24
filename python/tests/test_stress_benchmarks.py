@@ -1569,12 +1569,12 @@ def test_conditions_that_do_not_answer_one_sample_are_refused(quick_results: Pat
     )
     target = (one["condition"], one["set"], one["seed"])
     encoding = [
-        dict(e, tp=e["tp"] + 1, tn=e["tn"] - 1)
-        if e["dataset"] == "cut" and (e["condition"], e["set"], e["seed"]) == target and e["tn"]
+        dict(e, tp=e["tp"] + 1, **({"tn": e["tn"] - 1} if e["tn"] else {"fp": e["fp"] - 1}))
+        if e["dataset"] == "cut" and (e["condition"], e["set"], e["seed"]) == target
         else e
         for e in made_up
     ]
-    with pytest.raises(report.ReportError, match=r"conditions of one sample|same cases"):
+    with pytest.raises(report.ReportError, match="conditions of one sample"):
         report.check_synthetic(encoding, spec)
     positives = {
         e["condition"]: e["tp"] + e["fn"]
@@ -1655,15 +1655,48 @@ def test_the_full_description_must_be_of_the_list_of_datasets_of_this_tree() -> 
 
 
 def test_the_rule_of_a_misplaced_cut() -> None:
-    assert (report.MISPLACED_RATIO, report.ONE_CLASS_SHARE) == (1.5, 0.1)
-    assert not report.Cut(0.20, 0.20, 0, 30).misplaced
-    assert not report.Cut(0.20, 0.30, 2, 30).misplaced  # exactly 1.5 times, and 2 of 30 folds
-    assert report.Cut(0.20, 0.31, 0, 30).misplaced
-    assert report.Cut(0.31, 0.20, 0, 30).misplaced
-    assert report.Cut(0.20, 0.20, 3, 30).misplaced
-    assert report.Cut(0.0, 0.01, 0, 30).misplaced
-    assert not report.Cut(0.0, 0.0, 0, 30).misplaced
-    assert report.Cut(0.09, 0.71, 0, 30).misplaced
+    assert (report.MISPLACED_RATIO, report.MISPLACED_APART) == (1.5, 0.01)
+    assert (report.ONE_CLASS_SHARE, report.ONE_CLASS_EXPECTED) == (0.1, 5)
+    cut = report.Cut
+    assert not cut(0.20, 0.20, 0, 0, 30).misplaced
+    assert not cut(0.20, 0.30, 2, 2, 30).misplaced  # exactly 1.5 times, and 2 of 30 folds
+    assert cut(0.20, 0.31, 0, 0, 30).misplaced
+    assert cut(0.31, 0.20, 0, 0, 30).misplaced
+    assert cut(0.09, 0.71, 0, 0, 30).misplaced
+    # The shares below the cut count as those above: 0.70 -> 0.95 leaves a sixth of the rows.
+    assert cut(0.70, 0.95, 0, 0, 30).misplaced
+    assert cut(0.927, 1.0, 0, 0, 30).misplaced
+    assert not cut(0.70, 0.75, 0, 0, 30).misplaced
+    # Two small shares are not apart, whatever their ratio.
+    assert not cut(0.0033, 0.0, 30, 0, 30).misplaced
+    assert not cut(0.004, 0.014, 0, 0, 30).misplaced
+    assert cut(0.004, 0.0141, 0, 0, 30).misplaced
+    assert not cut(0.0, 0.0, 30, 0, 30).misplaced
+    # One class only: the folds where the cut promised both count, the others do not.
+    assert cut(0.20, 0.20, 3, 3, 30).misplaced
+    assert not cut(0.20, 0.20, 3, 2, 30).misplaced
+    assert not cut(0.20, 0.20, 30, 2, 30).misplaced
+
+    def fold(above: int, share: float, n_test: int = 100) -> dict[str, Any]:
+        return {"tp": above, "fp": 0, "n_test": n_test, "choice": f"cut=0.0,inner_share={share}"}
+
+    assert report._unexpected(fold(0, 0.05))  # 5 rows were promised above, none is
+    assert not report._unexpected(fold(0, 0.049))
+    assert not report._unexpected(fold(1, 0.5))
+    assert report._unexpected(fold(100, 0.95))  # 5 rows were promised below, none is
+    assert not report._unexpected(fold(100, 0.951))
+    assert not report._unexpected(fold(99, 0.5))
+    assert not report._unexpected(fold(0, 0.0033, 400))
+    lines = [
+        {**fold(0, 0.5), "set": "decision", "arm": "nb_cut", "dataset": "d", "condition": ""},
+        {**fold(0, 0.01), "set": "decision", "arm": "nb_cut", "dataset": "d", "condition": ""},
+        {**fold(40, 0.5), "set": "decision", "arm": "nb_cut", "dataset": "d", "condition": ""},
+        {**fold(0, 0.5), "set": "noise", "arm": "nb_cut", "dataset": "d", "condition": ""},
+        {**fold(0, 0.5), "set": "decision", "arm": "nb", "dataset": "d", "condition": ""},
+    ]
+    found = report.cuts(lines)
+    assert list(found) == [("d", "", "nb_cut")]
+    assert found["d", "", "nb_cut"] == cut(pytest.approx(1.01 / 3), pytest.approx(0.4 / 3), 2, 1, 3)
 
 
 def test_the_datasets_where_two_arms_are_the_same_are_named() -> None:

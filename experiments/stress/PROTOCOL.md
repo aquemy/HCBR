@@ -407,8 +407,8 @@ on made-up tables of its own and found:
   spread over less than the fits differ by, and the arm answered class 1 for every case, on
   the 2 tables of 24 where that penalty was chosen. blood-transfusion-service-center and
   diabetes have 499 and 512 training rows.
-- `hcbr_cut` on tables of about 500 rows: cuts off by half a standard deviation of its scores
-  either way, in 3 tables of 6. This is against HCBR.
+- `hcbr_cut` on tables of about 500 rows: cuts off by +0.69, +0.47 and -0.28 standard
+  deviations of its scores, in 3 tables of 6. This is against HCBR.
 - `gbt_cut`: nothing of the kind.
 
 The first two would favour `hcbr_cut` in a comparison. So that this is read from the results by
@@ -416,9 +416,20 @@ a rule and not by eye, the choice an arm with a cut records now ends with the sh
 training cases above its cut, each scored by a fit that did not see it, and the report gives,
 for each such arm on each dataset and each made-up problem: that share, the share of the cases
 it answers class 1, and the folds of the decision repetitions in which it answered one class
-only. **A cut is called misplaced** on a dataset, or on a made-up problem, when the larger of
-the two shares is more than 1.5 times the smaller, or when the arm answered one class only in
-at least a tenth of the folds. The three comparisons in MCC between arms with a cut are reported
+only. **A cut is called misplaced** on a dataset, or on a made-up problem, when one of these
+holds:
+
+- the two shares differ by more than 0.01 and the larger is more than 1.5 times the smaller;
+- the same, of the share of the training cases below the cut and the share of the cases
+  answered class 0;
+- in at least a tenth of the folds, the arm answered one class only though the cut, had it
+  carried over, left at least 5 cases of the fold on the other side.
+
+The second and the "though" of the third come from the reviewer's check of this amendment: a
+cut that moves from 70 % to 95 % of the cases is misplaced though neither share is 1.5 times
+the other, and a cut that leaves almost no training case above it answers one class in a fold
+by right, not by misplacement (marking it would set aside the datasets where an arm cannot
+rank the cases, in favour of that arm). The three comparisons in MCC between arms with a cut are reported
 twice: on the 30 datasets, and on those where the cut of neither arm is misplaced. The second is
 the one to read as a comparison between methods. No dataset is removed from any other table.
 
@@ -451,8 +462,8 @@ measured before the cuts on 10 folds and the wider penalties, and is now a lower
 **What was seen since amendment 2.** None of it with a seed of this protocol, and none of it a
 score on a dataset of the benchmark.
 
-- The third reviewer ran `--quick` (S1 held, S2 to S6 did not; `lr_cut` at an MCC of 0 on one
-  condition of `cut`), made-up problems at full size with seeds 611 to 613, and made-up tables
+- The third reviewer ran `--quick` (S1 held, S2 to S6 did not; `lr_cut` at an MCC of 0 on the
+  two encodings of `cut` at t = -3), made-up problems at full size with seeds 611 to 613, and made-up tables
   with seeds 811 to 814 and 821 to 832, and reported, besides the figures above:
   - on `cut`, `hcbr` with a cut at 0 and with its chosen cut: 0.54 and 0.53 at t = 3 on sets,
     0.71 and 0.71 at t = -3 on sets, 0.71 and 0.71 at t = 3 on the table encoding;
@@ -469,5 +480,29 @@ score on a dataset of the benchmark.
   chosen on 10 folds.
 
 No prediction is changed. No prediction was made on `dimension`, and none is added now that a
-reviewer has reported numbers on it. From what the three reviewers reported, S2, S3 and S4 look
+reviewer has reported numbers on it. From what the three reviewers reported, S2 and S4 look
 unlikely to hold; they stay as written.
+
+**The check of this amendment.** The reviewer read commit `cb0e51e` and said "ready to run"
+again. It compared the arms with a cut before and after on 182 fits (same scores, cuts and
+answers), and a plain quick run with one resumed from a damaged checkpoint (same bytes). What it
+found and what was done:
+
+- The two weaknesses of the rule for a misplaced cut, corrected above. This changes the report
+  and its tests only: the files that produce the lines (`stress_run.py`, `stress_methods.py`,
+  `stress_data.py`, `stress_synthetic.py`) are those of `cb0e51e`, the commit the reviewer
+  read. The review of the results recomputes the rule from the lines with its own code.
+- The checkpoint is used only when `--checkpoint` is given. A file of it cut short by a machine
+  stop makes the next start fail and say so; that file is then deleted by hand, and its
+  repetition is run again. When a repetition fails, the others in flight finish and are not
+  kept. Neither can put a wrong line in the results. The description of a run holds the
+  seconds, processes and extension of its last start only; the report now says how many
+  repetitions were read from a checkpoint.
+- Three misstatements in the first version of this amendment, corrected above: the conditions
+  on which `lr_cut` had an MCC of 0, the offsets of `hcbr_cut`, and S3, on which no reviewer
+  reported anything against it.
+- One test passed for another reason than the one it names; it is corrected.
+- What it saw in the quick run at `cb0e51e`: 6 cuts of 128 marked by the first version of the
+  rule (`lr_cut` on the four conditions of `cut` at t = -3 and t = 3, `nb_cut` on `copies`
+  with 100 copies, `hcbr_cut` on `xor` with sets, the last one wrongly), and none on the two
+  made-up tables.

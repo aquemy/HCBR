@@ -65,8 +65,13 @@ PER_DATASET = (
 #: A cut is called misplaced (amendment 3) when the share of the cases answered class 1 and
 #: the share of the training cases above the cut differ by more than this ratio...
 MISPLACED_RATIO = 1.5
+#: ...and by more than this.
+MISPLACED_APART = 0.01
 #: ...or when the arm answers one class only in at least this share of the folds.
 ONE_CLASS_SHARE = 0.1
+#: A fold answered with one class counts for that when the cut, had it carried over, left at
+#: least this many of its cases on the other side.
+ONE_CLASS_EXPECTED = 5
 #: A dataset is unbalanced, for the prediction on the cut, below this share of its rarer class.
 UNBALANCED = 0.2
 Key = tuple[str, str, str]  # dataset or family, condition, arm
@@ -482,20 +487,38 @@ class Cut:
     ``inner``: the share of the training cases above the cut, each scored by a fit that did not
     see it. ``answered``: the share of the cases answered class 1. Both are means over the
     folds of the decision repetitions. ``one_class``: the number of those ``folds`` in which
-    the arm answered one class only.
+    the arm answered one class only. ``unexpected``: those of them in which the cut, had it
+    carried over, left at least ``ONE_CLASS_EXPECTED`` cases on the other side.
     """
 
     inner: float
     answered: float
     one_class: int
+    unexpected: int
     folds: int
 
     @property
     def misplaced(self) -> bool:
         """Apply the rule of amendment 3: the cut did not carry over to the final fit."""
-        low, high = sorted((self.inner, self.answered))
-        apart = high > MISPLACED_RATIO * low
-        return apart or self.one_class >= ONE_CLASS_SHARE * self.folds
+        return (
+            _apart(self.inner, self.answered)
+            or _apart(1.0 - self.inner, 1.0 - self.answered)
+            or self.unexpected >= ONE_CLASS_SHARE * self.folds
+        )
+
+
+def _apart(a: float, b: float) -> bool:
+    low, high = sorted((a, b))
+    return high - low > MISPLACED_APART and high > MISPLACED_RATIO * low
+
+
+def _unexpected(entry: dict[str, Any]) -> bool:
+    """Say whether a fold was answered with one class though the cut promised both."""
+    above = entry["tp"] + entry["fp"]
+    promised = inner_share(entry) * entry["n_test"]
+    if above == 0:
+        return bool(promised >= ONE_CLASS_EXPECTED)
+    return bool(above == entry["n_test"] and entry["n_test"] - promised >= ONE_CLASS_EXPECTED)
 
 
 def cuts(lines: list[dict[str, Any]]) -> dict[Key, Cut]:
@@ -511,6 +534,7 @@ def cuts(lines: list[dict[str, Any]]) -> dict[Key, Cut]:
             float(np.mean([inner_share(e) for e in folds])),
             float(np.mean(answered)),
             sum(a in (0.0, 1.0) for a in answered),
+            sum(_unexpected(e) for e in folds),
             len(folds),
         )
     return result
@@ -723,9 +747,12 @@ def _tabarena_sections(
         "the folds, of those of the decision repetitions, in which it answered one class only. "
         "When the first two differ widely the cut did not carry over to the fit on all the "
         "training rows, and the MCC of the arm on that dataset says so and little else. A cut "
-        f"is marked misplaced when the larger of the two is more than {MISPLACED_RATIO:g} times "
-        f"the smaller, or when the arm answers one class only in at least {ONE_CLASS_SHARE:.0%} "
-        "of the folds.",
+        f"is marked misplaced when the two shares differ by more than {MISPLACED_APART:g} and "
+        f"the larger is more than {MISPLACED_RATIO:g} times the smaller; or when the same holds "
+        "of the shares below the cut and answered class 0; or when, in at least "
+        f"{ONE_CLASS_SHARE:.0%} of the folds, the arm answered one class only though the cut, "
+        f"had it carried over, left at least {ONE_CLASS_EXPECTED} rows of the fold on the other "
+        "side.",
         "",
     ]
     out += _cut_table(where_cut, [(n, "") for n in names])
@@ -887,7 +914,9 @@ def report(results: Path, spec: Spec, complete: bool = True) -> str:
         f"Python {run['python']}, NumPy {run['numpy']}, SciPy {run['scipy']}, "
         f"pandas {run['pandas']}, "
         f"scikit-learn {run['scikit_learn']}, LightGBM {run['lightgbm']}",
-        f"- {run['machine']}, {run['jobs']} processes, {run['seconds']} s",
+        f"- {run['machine']}, {run['jobs']} processes, {run['seconds']} s, "
+        f"{run.get('repetitions_read_from_a_checkpoint', 0)} repetitions read from a checkpoint "
+        "of an earlier start at the same commit",
         f"- {len(tabarena)} lines on {len(spec.datasets)} datasets, {len(synthetic)} lines on "
         "made-up problems",
         "",
