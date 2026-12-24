@@ -33,9 +33,12 @@ enum class SupportPolicy : std::uint8_t {
 /// `S-bar^(l)(e, x) = n_l(e) |e| / sum over e' in x of n_l(e') |e'|`, where `n_l(e)` is the number
 /// of cases of class `l` that contain `e`. Linear in the size of the partition's incidence.
 ///
+/// Runs on up to `threads` threads (0: one per hardware thread). Each value is summed in the same
+/// order whatever their number, so the result is the same to the last bit.
+///
 /// Precondition: `labels.size() == partition.case_count()`.
 [[nodiscard]] PerClass intrinsic_strength(const Partition& partition, std::span<const Label> labels,
-                                          SupportPolicy policy);
+                                          SupportPolicy policy, std::size_t threads = 1);
 
 /// `mu^(l)(e) = S^(l)(e) / sum over e' of S^(l)(e')`: each class sums to 1. A class with no
 /// strength at all, which happens when no case has that label, stays at 0.

@@ -53,7 +53,8 @@ A row is read as a set of features, in one of two ways:
 - **pattern** (sparse matrices): the features of a row are its columns with a non-zero entry.
 
 There is no `predict_proba`: the support is not a probability. `decision_function` returns the
-support, positive toward `classes_[1]`.
+support, positive toward `classes_[1]`. `n_jobs` sets the number of threads prediction runs on;
+the answers do not depend on it.
 
 `explain` says what a prediction is made of:
 
@@ -140,7 +141,8 @@ nearest training cases (share of this case they have in common)
 
 `evaluate`, `explain` and `info` take `--json`. `fit` takes the options of training (`--policy`,
 `--epochs`, `--order`, `--seed`); `predict`, `evaluate` and `explain` take the hyper-parameters of
-the decision rule. `hcbr <command> --help` lists them with their defaults.
+the decision rule. `predict` and `evaluate` take `--threads`; the answers are the same on any
+number of threads. `hcbr <command> --help` lists the options with their defaults.
 
 The command exits with 0 on success, 1 when it could not do what was asked (the message on the
 standard error names the file and the line where there is one) and 2 when the command line itself
@@ -149,10 +151,40 @@ is wrong.
 A model file is self-contained and the same on every platform; fitting the same cases with the
 same options always writes the same bytes. Its layout is documented in `include/hcbr/model_io.hpp`.
 
+## Performance
+
+Every stage takes time proportional to the total number of features over the cases: building the
+partition, computing the strengths, an epoch of training, classifying a case. Finding the training
+cases nearest to a case takes time proportional to the lists of cases of the elements it meets.
+
+Prediction and the strengths run on several threads when asked (`--threads`, `n_jobs`, the
+`threads` argument of the C++ functions); building the partition and training are sequential by
+nature. Models and answers are the same to the last bit whatever the number of threads.
+
+`hcbr_bench`, built by the `release` preset, times each stage on a dataset or on generated cases:
+
+```
+build/release/bench/hcbr_bench --cases cases.txt --labels labels.txt
+build/release/bench/hcbr_bench --generate table --rows 1000000 --threads 1,8
+build/release/bench/hcbr_bench --generate chain --rows 100000,200000,400000   # the largest partitions
+```
+
+For a generated table of one million cases of 14 features (14 million features in all), on an
+Apple M4 Max, best of five runs:
+
+| Stage | 1 thread | 8 threads |
+|---|---|---|
+| partition | 49 ms | |
+| strengths | 44 ms | 7.7 ms |
+| training, one epoch | 17 ms | |
+| fit, in all | 115 ms | 77 ms |
+| predict, one million cases | 39 ms | 7.6 ms |
+| nearest training cases, per case | 0.60 ms | |
+
 ## Contributing
 
 Run `pre-commit install` once: formatting and file hygiene are then checked on every commit. The
-`tidy` preset runs clang-tidy on the library and its tests. The `fuzz` preset (Clang with libFuzzer)
+`tidy` preset runs clang-tidy on the library, its tests and the benchmark program. The `fuzz` preset (Clang with libFuzzer)
 builds one fuzz target per function that reads untrusted bytes; seeds are in `fuzz/corpus`.
 
 # Publications

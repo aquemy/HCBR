@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <numeric>
 #include <random>
 #include <utility>
@@ -126,6 +127,34 @@ TEST_CASE("the strengths are those of the definitions, on random cases", "[stren
                     REQUIRE(actual[l][e] == Approx(expected[l][e]).margin(1e-15).epsilon(1e-12));
                 }
             }
+        }
+    }
+}
+
+TEST_CASE("the strengths are the same to the last bit on any number of threads",
+          "[strength][parallel]") {
+    std::mt19937_64 rng{31};
+    // Many cases over many features: thousands of elements, so that each pass is cut in blocks.
+    reference::Sample sample;
+    for (std::size_t i = 0; i < 3000; ++i) {
+        std::vector<std::uint32_t> features;
+        for (std::uint32_t f = 0; f < 400; ++f) {
+            if (rng() % 20 == 0) {
+                features.push_back(f);
+            }
+        }
+        sample.cases.push_back(std::move(features));
+        sample.labels.push_back(rng() % 3 == 0 ? Label::positive : Label::negative);
+    }
+    const Partition partition = Partition::build(case_set(sample.cases, sample.labels)).value();
+    REQUIRE(partition.size() > 100U);
+
+    for (const SupportPolicy policy : {SupportPolicy::all_cases, SupportPolicy::same_class}) {
+        const PerClass expected = hcbr::intrinsic_strength(partition, sample.labels, policy);
+        for (const std::size_t threads :
+             {std::size_t{2}, std::size_t{3}, std::size_t{16}, std::size_t{0}}) {
+            CAPTURE(threads);
+            CHECK(hcbr::intrinsic_strength(partition, sample.labels, policy, threads) == expected);
         }
     }
 }

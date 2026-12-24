@@ -1,3 +1,5 @@
+#include <hcbr/csr.hpp>
+#include <hcbr/dataset.hpp>
 #include <hcbr/decision.hpp>
 #include <hcbr/error.hpp>
 #include <hcbr/model.hpp>
@@ -339,6 +341,143 @@ TEST_CASE("the nearest cases are the training cases that share the most", "[mode
         CHECK(found[2].id == hcbr::CaseId{3});
         CHECK(found[0].shared == 1.0);
         CHECK(found[2].shared == 1.0);
+    }
+}
+
+TEST_CASE("the nearest cases are those a search through every training case finds",
+          "[model][explain]") {
+    std::mt19937_64 rng{2024};
+    // The same projector throughout: a query must leave its scratch memory as it found it.
+    Projector projector;
+    for (int trial = 0; trial < 300; ++trial) {
+        // Dense samples make a query read lists longer than the training set; sparse ones, with
+        // two features out of many per case, make it read a few short lists.
+        reference::Sample sample;
+        if (trial % 2 == 0) {
+            sample = reference::random_sample(rng, 40);
+        } else {
+            const std::size_t count = 1 + (rng() % 60);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto low = static_cast<std::uint32_t>(rng() % 150);
+                const auto high = static_cast<std::uint32_t>(150 + (rng() % 150));
+                sample.cases.push_back({low, high});
+                sample.labels.push_back(rng() % 2 == 0 ? Label::positive : Label::negative);
+            }
+        }
+        const Model model = fit(sample);
+        const hcbr::Partition& partition = model.partition();
+
+        for (int query = 0; query < 4; ++query) {
+            const auto& raw = sample.cases[rng() % sample.cases.size()];
+            std::vector<FeatureId> x = features(raw);
+            if (query % 2 == 1 && !x.empty()) {
+                x.pop_back(); // not a training case any more
+            }
+
+            // What each training case shares with x, by the definition.
+            Projector other;
+            const hcbr::Projection projection = other.project(partition, x);
+            std::vector<hcbr::Neighbour> expected;
+            for (std::size_t c = 0; c < sample.cases.size(); ++c) {
+                const auto elements =
+                    partition.elements(hcbr::CaseId{static_cast<std::uint32_t>(c)});
+                double shared = 0.0;
+                bool any = false;
+                for (const hcbr::Overlap& overlap : projection.overlaps) {
+                    if (std::ranges::find(elements, overlap.element) != elements.end()) {
+                        shared += static_cast<double>(overlap.count) /
+                                  static_cast<double>(projection.size);
+                        any = true;
+                    }
+                }
+                if (any) {
+                    expected.push_back({.id = hcbr::CaseId{static_cast<std::uint32_t>(c)},
+                                        .label = sample.labels[c],
+                                        .shared = shared});
+                }
+            }
+            std::ranges::sort(expected, [](const hcbr::Neighbour& a, const hcbr::Neighbour& b) {
+                return a.shared != b.shared ? a.shared > b.shared : a.id < b.id;
+            });
+
+            for (const std::size_t count :
+                 {std::size_t{0}, std::size_t{1}, std::size_t{3}, sample.cases.size() + 5}) {
+                CAPTURE(trial, query, count);
+                std::vector<hcbr::Neighbour> wanted = expected;
+                wanted.resize(std::min(count, wanted.size()));
+                CHECK(model.nearest_cases(x, count, projector) == wanted);
+            }
+        }
+    }
+}
+
+TEST_CASE("a batch is classified as its rows are, on any number of threads", "[model][parallel]") {
+    std::mt19937_64 rng{77};
+    // Enough rows for several blocks, some with features the model has never seen, so that
+    // the draws of the decision rule are covered too.
+    reference::Sample sample;
+    for (std::size_t i = 0; i < (3 * Model::batch_block) + 17; ++i) {
+        std::vector<std::uint32_t> row;
+        for (std::uint32_t f = 0; f < 40; ++f) {
+            if (rng() % 4 == 0) {
+                row.push_back(f);
+            }
+        }
+        sample.cases.push_back(std::move(row));
+        sample.labels.push_back(rng() % 2 == 0 ? Label::positive : Label::negative);
+    }
+    const hcbr::CaseSet training = case_set(sample.cases, sample.labels);
+    const Model model = Model::fit(training, {.seed = 5}).value();
+
+    hcbr::Csr<FeatureId> queries;
+    for (std::size_t i = 0; i < (2 * Model::batch_block) + 300; ++i) {
+        std::vector<FeatureId> row;
+        // One row in five is made of features no training case has.
+        const std::uint32_t first = i % 5 == 0 ? 1000U : 0U;
+        const std::uint32_t last = i % 5 == 0 ? 1010U : 60U;
+        for (std::uint32_t f = first; f < last; ++f) {
+            if (rng() % 3 == 0) {
+                row.emplace_back(f);
+            }
+        }
+        queries.push_row(row);
+    }
+    hcbr::DecisionRule rule;
+    rule.max_discretionary_share = 0.4;
+
+    Projector projector;
+    std::vector<hcbr::Prediction> expected;
+    std::size_t drawn = 0;
+    for (std::size_t i = 0; i < queries.rows(); ++i) {
+        expected.push_back(model.predict(queries.row(i), rule, projector));
+        drawn += expected.back().basis == Basis::prevalence_draw ? 1U : 0U;
+    }
+    REQUIRE(drawn > 100U);
+    REQUIRE(drawn < queries.rows());
+
+    const auto same = [](const hcbr::Prediction& a, const hcbr::Prediction& b) {
+        return a.label == b.label && a.basis == b.basis && a.support.net == b.support.net &&
+               a.support.toward == b.support.toward && a.support.size == b.support.size &&
+               a.support.discretionary == b.support.discretionary;
+    };
+    for (const std::size_t threads :
+         {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{8}, std::size_t{0}}) {
+        CAPTURE(threads);
+        const auto batch = model.predict_batch(queries, rule, threads);
+        REQUIRE(batch.size() == expected.size());
+        CHECK(std::ranges::equal(batch, expected, same));
+    }
+    CHECK(model.predict_batch(hcbr::Csr<FeatureId>{}, rule, 4).empty());
+
+    SECTION("and the model itself does not depend on the threads it was fitted with") {
+        for (const std::size_t threads : {std::size_t{2}, std::size_t{8}, std::size_t{0}}) {
+            CAPTURE(threads);
+            const Model again = Model::fit(training, {.seed = 5}, threads).value();
+            CHECK(again.partition() == model.partition());
+            CHECK(std::ranges::equal(again.mu(Label::negative), model.mu(Label::negative)));
+            CHECK(std::ranges::equal(again.mu(Label::positive), model.mu(Label::positive)));
+            CHECK(std::ranges::equal(again.mistakes_per_epoch(), model.mistakes_per_epoch()));
+        }
     }
 }
 

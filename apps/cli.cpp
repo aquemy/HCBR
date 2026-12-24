@@ -91,6 +91,16 @@ struct Input {
     DecisionRule rule;
     int otherwise_negative = 0;
     int otherwise_positive = 1;
+    std::size_t threads = 1;
+
+    /// For the commands that classify many cases.
+    void add_threads_to(CLI::App& command) {
+        command
+            .add_option("-j,--threads", threads,
+                        "Threads to classify with; 0 uses every hardware thread. The answers do "
+                        "not depend on it")
+            ->capture_default_str();
+    }
 
     void add_to(CLI::App& command) {
         command.add_option("-m,--model", model, "Model file written by 'hcbr fit'")
@@ -198,6 +208,7 @@ struct FitArguments {
     std::string model;
     bool repair = false;
     FitOptions options;
+    std::size_t threads = 1;
 };
 
 int fit(const FitArguments& arguments, std::ostream& out, std::ostream& err) {
@@ -206,7 +217,7 @@ int fit(const FitArguments& arguments, std::ostream& out, std::ostream& err) {
     if (!cases) {
         return report(err, cases.error());
     }
-    const auto model = Model::fit(*cases, arguments.options);
+    const auto model = Model::fit(*cases, arguments.options, arguments.threads);
     if (!model) {
         return report(err, model.error());
     }
@@ -234,10 +245,9 @@ int predict(const Input& input, bool scores, std::ostream& out, std::ostream& er
     if (!loaded) {
         return report(err, loaded.error());
     }
-    Projector projector;
-    for (std::size_t c = 0; c < loaded->cases.rows(); ++c) {
-        const Prediction prediction =
-            loaded->model.predict(loaded->cases.row(c), loaded->rule, projector);
+    const std::vector<Prediction> predictions =
+        loaded->model.predict_batch(loaded->cases, loaded->rule, input.threads);
+    for (const Prediction& prediction : predictions) {
         out << digit(prediction.label);
         if (scores) {
             out << '\t' << exact(prediction.support.net) << '\t'
@@ -274,10 +284,10 @@ int evaluate(const Input& input, const std::string& labels_path, bool json, std:
 
     ConfusionMatrix matrix;
     std::size_t drawn = 0;
-    Projector projector;
-    for (std::size_t c = 0; c < loaded->cases.rows(); ++c) {
-        const Prediction prediction =
-            loaded->model.predict(loaded->cases.row(c), loaded->rule, projector);
+    const std::vector<Prediction> predictions =
+        loaded->model.predict_batch(loaded->cases, loaded->rule, input.threads);
+    for (std::size_t c = 0; c < predictions.size(); ++c) {
+        const Prediction& prediction = predictions[c];
         matrix.add((*labels)[c], prediction.label);
         if (prediction.basis == Basis::prevalence_draw) {
             ++drawn;
@@ -493,11 +503,17 @@ int run(std::span<const std::string> arguments, std::ostream& out, std::ostream&
         ->add_option("--seed", fit_arguments.options.seed,
                      "Seed of every random choice: shuffled order, draws of the decision rule")
         ->capture_default_str();
+    fit_command
+        ->add_option("-j,--threads", fit_arguments.threads,
+                     "Threads to compute the strengths with; 0 uses every hardware thread. The "
+                     "model does not depend on it")
+        ->capture_default_str();
 
     Input predict_input;
     bool scores = false;
     auto* predict_command = app.add_subcommand("predict", "Classify cases, one answer per line");
     predict_input.add_to(*predict_command);
+    predict_input.add_threads_to(*predict_command);
     predict_command->add_flag(
         "--scores", scores,
         "Add columns: support, support toward 0, toward 1, unknown features, basis");
@@ -508,6 +524,7 @@ int run(std::span<const std::string> arguments, std::ostream& out, std::ostream&
     auto* evaluate_command =
         app.add_subcommand("evaluate", "Classify labelled cases and report the metrics");
     evaluate_input.add_to(*evaluate_command);
+    evaluate_input.add_threads_to(*evaluate_command);
     evaluate_command
         ->add_option("-l,--labels", evaluate_labels, "True labels, one per line: 0/1 or -1/+1")
         ->required()

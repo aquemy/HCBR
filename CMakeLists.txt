@@ -18,6 +18,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(HCBR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 option(HCBR_BUILD_CLI "Build the hcbr command" ${PROJECT_IS_TOP_LEVEL})
+option(HCBR_BUILD_BENCHMARKS "Build the benchmark program" OFF)
 option(HCBR_BUILD_PYTHON "Build the Python extension module (normally through pip)" OFF)
 option(HCBR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(HCBR_HARDENING "Enable the standard library's bounds and precondition checks" OFF)
@@ -70,6 +71,9 @@ add_library(
 )
 add_library(hcbr::hcbr ALIAS hcbr)
 target_compile_features(hcbr PUBLIC cxx_std_23)
+# The batch functions run on std::thread.
+find_package(Threads REQUIRED)
+target_link_libraries(hcbr PUBLIC Threads::Threads)
 target_include_directories(
   hcbr
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -92,6 +96,10 @@ endif()
 if(HCBR_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(HCBR_BUILD_BENCHMARKS)
+  add_subdirectory(bench)
 endif()
 
 if(HCBR_BUILD_FUZZERS)

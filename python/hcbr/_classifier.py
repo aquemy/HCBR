@@ -7,6 +7,7 @@ from typing import Any, Self
 import numpy as np
 import numpy.typing as npt
 import scipy.sparse as sp
+from joblib import effective_n_jobs
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils import check_random_state
 from sklearn.utils.multiclass import check_classification_targets, type_of_target
@@ -77,6 +78,10 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
         consulted. A case for which the model is not consulted is answered by a draw with the
         prevalence of the classes in the training set; the draw depends only on the case and
         on ``random_state``.
+    n_jobs : int or None, default=None
+        Threads used to classify and, when fitting, to compute the strengths (building the
+        partition and training are sequential). ``None`` means 1 and ``-1`` every processor, as
+        elsewhere in scikit-learn. Neither the model nor the answers depend on it.
     random_state : int, RandomState instance or None, default=None
         Seeds the shuffled order and the draws. Pass an int for reproducible results.
 
@@ -149,6 +154,7 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
         otherwise_1: int = 1,
         min_known: int = 1,
         max_unknown_share: float = 1.0,
+        n_jobs: int | None = None,
         random_state: Any = None,
     ) -> None:
         self.support_policy = support_policy
@@ -164,6 +170,7 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
         self.otherwise_1 = otherwise_1
         self.min_known = min_known
         self.max_unknown_share = max_unknown_share
+        self.n_jobs = n_jobs
         self.random_state = random_state
 
     # ---- fitting -----------------------------------------------------------------------------
@@ -220,6 +227,7 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
             epochs=int(self.epochs),
             order=_ORDERS[self.order],
             seed=seed,
+            threads=self._threads(),
         )
         self.n_elements_ = self.model_.n_elements
         self.mistakes_ = np.array(self.model_.mistakes_per_epoch, dtype=np.int64)
@@ -296,7 +304,7 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
             The predicted class of each case.
         """
         indptr, indices = self._cases(self._validated(X))
-        labels = self.model_.predict(indptr, indices, self._rule())[0]
+        labels = self.model_.predict(indptr, indices, self._rule(), self._threads())[0]
         result: npt.NDArray[Any] = self.classes_[labels]
         return result
 
@@ -315,7 +323,14 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
             with the training set.
         """
         indptr, indices = self._cases(self._validated(X))
-        return self.model_.predict(indptr, indices, self._rule())[1]
+        support: npt.NDArray[np.float64] = self.model_.predict(
+            indptr, indices, self._rule(), self._threads()
+        )[1]
+        return support
+
+    def _threads(self) -> int:
+        """Return the number of threads ``n_jobs`` stands for, by scikit-learn's conventions."""
+        return int(effective_n_jobs(self.n_jobs))
 
     # ---- explanation -------------------------------------------------------------------------
 

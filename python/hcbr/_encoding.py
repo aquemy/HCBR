@@ -53,16 +53,27 @@ def validate_table(
     return result
 
 
+def _is_missing(value: object) -> bool:
+    return value is None or (isinstance(value, float) and value != value)
+
+
+_NUMERIC = "fiub"  # the kinds of dtype whose values NumPy compares the way Python does
+
+
+def _cells(column: npt.NDArray[Any]) -> list[Any]:
+    """Return the cells of a column as Python objects."""
+    # A column of a table is a strided view; NumPy converts text much faster from a
+    # contiguous copy.
+    cells: list[Any] = np.ascontiguousarray(column).tolist()
+    return cells
+
+
 def _missing(column: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
     """Cells that hold no value: NaN and None."""
     if column.dtype.kind == "f":
         return np.isnan(column)
     if column.dtype.kind == "O":
-        return np.fromiter(
-            (v is None or (isinstance(v, float) and v != v) for v in column),
-            dtype=np.bool_,
-            count=column.shape[0],
-        )
+        return np.fromiter(map(_is_missing, column.tolist()), dtype=np.bool_, count=column.size)
     return np.zeros(column.shape[0], dtype=np.bool_)
 
 
@@ -79,14 +90,24 @@ def _as_numbers(values: npt.NDArray[Any]) -> npt.NDArray[np.float64] | None:
 
 
 def _distinct(values: npt.NDArray[Any]) -> list[Any]:
-    """Return the distinct values, sorted if comparable and in order of appearance if not."""
-    if values.dtype.kind != "O":
-        return list(np.unique(values).tolist())
-    seen = list(dict.fromkeys(values.tolist()))
+    """Return the distinct values, sorted if comparable and in order of appearance if not.
+
+    Missing values are left out.
+    """
+    if values.dtype.kind in _NUMERIC:
+        return list(np.unique(values[~_missing(values)]).tolist())
+    # One pass in C over the column, then Python only on the distinct values.
+    seen = [v for v in dict.fromkeys(_cells(values)) if not _is_missing(v)]
     try:
         return sorted(seen)
     except TypeError:
         return seen
+
+
+# What the lookup of a column answers for a cell that gives no feature, and for a value it
+# does not hold.
+_NO_FEATURE = -1
+_NOT_FOUND = -2
 
 
 class FeatureSetEncoder(TransformerMixin, BaseEstimator):  # type: ignore[misc]
@@ -172,26 +193,37 @@ class FeatureSetEncoder(TransformerMixin, BaseEstimator):  # type: ignore[misc]
         categories: list[list[Any] | None] = []
         edges: list[npt.NDArray[np.float64] | None] = []
         lookups: list[dict[Any, int] | None] = []
+        sorted_values: list[npt.NDArray[Any] | None] = []
         columns: list[int] = []
         values: list[Any] = []
         for j in range(X.shape[1]):
             column = X[:, j]
-            present = column[~_missing(column)]
-            numbers = _as_numbers(present) if n_bins is not None else None
+            numbers = None
+            if n_bins is not None:
+                numbers = _as_numbers(column[~_missing(column)])
             if n_bins is not None and numbers is not None and np.unique(numbers).size > n_bins:
                 inner = np.linspace(0.0, 1.0, n_bins + 1)[1:-1]
                 cuts = np.unique(np.quantile(numbers, inner))
                 categories.append(None)
                 edges.append(cuts)
                 lookups.append(None)
+                sorted_values.append(None)
                 bounds = [-np.inf, *cuts.tolist(), np.inf]
                 values.extend(itertools.pairwise(bounds))
                 columns.extend([j] * (cuts.size + 1))
             else:
-                distinct = _distinct(present)
+                distinct = _distinct(column)
                 categories.append(distinct)
                 edges.append(None)
-                lookups.append({value: code for code, value in enumerate(distinct)})
+                lookup = {value: code for code, value in enumerate(distinct)}
+                lookup[None] = _NO_FEATURE
+                lookups.append(lookup)
+                # The same values as a sorted array, for columns of numbers: NumPy searches
+                # those faster than Python looks them up. Text is faster through the dictionary.
+                searchable = column.dtype.kind in _NUMERIC and len(distinct) > 0
+                sorted_values.append(
+                    np.asarray(distinct, dtype=column.dtype) if searchable else None
+                )
                 values.extend(distinct)
                 columns.extend([j] * len(distinct))
 
@@ -202,6 +234,7 @@ class FeatureSetEncoder(TransformerMixin, BaseEstimator):  # type: ignore[misc]
         self.categories_ = categories
         self.bin_edges_ = edges
         self._lookups = lookups
+        self._sorted = sorted_values
         self._offsets = np.concatenate(([0], np.cumsum(sizes))).astype(np.int64)
         self._n_known = int(self._offsets[-1])
         self.n_features_out_ = self._n_known + X.shape[1]
@@ -226,12 +259,9 @@ class FeatureSetEncoder(TransformerMixin, BaseEstimator):  # type: ignore[misc]
         X = validate_table(self, X, reset=False)
         n_rows, n_columns = X.shape
 
-        # -1 marks a cell that gives no feature.
-        codes = np.full((n_rows, n_columns), -1, dtype=np.int64)
+        codes = np.empty((n_rows, n_columns), dtype=np.int64)
         for j in range(n_columns):
-            column = X[:, j]
-            present = ~_missing(column)
-            codes[present, j] = self._encode_column(j, column[present])
+            codes[:, j] = self._encode_column(j, X[:, j])
 
         kept = codes >= 0
         indptr = np.concatenate(([0], np.cumsum(kept.sum(axis=1)))).astype(np.int64)
@@ -243,27 +273,42 @@ class FeatureSetEncoder(TransformerMixin, BaseEstimator):  # type: ignore[misc]
         encoded.sort_indices()
         return encoded
 
-    def _encode_column(self, j: int, present: npt.NDArray[Any]) -> npt.NDArray[np.int64]:
-        """Feature id of each value of column ``j`` (no missing value among them)."""
+    def _encode_column(self, j: int, column: npt.NDArray[Any]) -> npt.NDArray[np.int64]:
+        """Feature id of each cell of column ``j``; -1 for a cell that gives no feature."""
         unseen = self._n_known + j
+        first = self._offsets[j]
         cuts = self.bin_edges_[j]
         if cuts is not None:
-            numbers = _as_numbers(present)
-            if numbers is None:
-                # Not numbers at all: nothing like it was seen in training.
-                return np.full(present.shape[0], unseen, dtype=np.int64)
-            result: npt.NDArray[np.int64] = self._offsets[j] + np.searchsorted(
-                cuts, numbers, side="right"
+            missing = _missing(column)
+            numbers = _as_numbers(column[~missing])
+            binned = np.full(column.shape[0], _NO_FEATURE, dtype=np.int64)
+            # Not numbers at all: nothing like it was seen in training.
+            binned[~missing] = (
+                unseen if numbers is None else first + np.searchsorted(cuts, numbers, side="right")
             )
-            return result
+            return binned
+
+        known = self._sorted[j]
+        if known is not None and column.dtype.kind in _NUMERIC:
+            # A binary search over the sorted values, for the whole column at once.
+            at = np.minimum(np.searchsorted(known, column), known.size - 1)
+            found: npt.NDArray[np.int64] = np.where(known[at] == column, first + at, unseen)
+            if column.dtype.kind == "f":
+                found[np.isnan(column)] = _NO_FEATURE
+            return found
+
+        # One dictionary lookup per cell, in C. Only the values the dictionary does not hold
+        # are looked at in Python: they are unseen, unless they are NaN.
         lookup = self._lookups[j]
         assert lookup is not None
+        cells = _cells(column)
         local = np.fromiter(
-            (lookup.get(value, -1) for value in present.tolist()),
-            dtype=np.int64,
-            count=present.shape[0],
+            map(lookup.get, cells, itertools.repeat(_NOT_FOUND)), dtype=np.int64, count=len(cells)
         )
-        return np.where(local >= 0, self._offsets[j] + local, unseen)
+        result: npt.NDArray[np.int64] = np.where(local >= 0, first + local, _NO_FEATURE)
+        for i in np.flatnonzero(local == _NOT_FOUND).tolist():
+            result[i] = _NO_FEATURE if _is_missing(cells[i]) else unseen
+        return result
 
     def get_feature_names_out(self, input_features: Any = None) -> npt.NDArray[np.object_]:
         """Names of the features, one per column of the output of ``transform``.

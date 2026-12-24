@@ -184,3 +184,58 @@ def test_encoding_is_faithful(train: list[list[object]], test: list[list[object]
             if cell is not None
         }
         assert decoded == expected
+
+
+def test_any_nan_is_missing_not_only_numpy_s() -> None:
+    encoder = FeatureSetEncoder().fit(np.array([["a", 1.5], ["b", 2.5]], dtype=object))
+    fresh = float("nan")  # another object than numpy.nan
+    encoded = encoder.transform(np.array([["a", fresh], [fresh, 2.5], [None, 9.0]], dtype=object))
+    assert rows_of(encoded) == [[0], [3], [5]]
+
+
+def test_numbers_match_across_numeric_types() -> None:
+    encoder = FeatureSetEncoder().fit(np.array([[1], [2], [4]]))
+    # 2.0 is the value 2; 3.0 and 2.5 were never seen; NaN is missing.
+    encoded = encoder.transform(np.array([[2.0], [3.0], [2.5], [np.nan], [4.0]]))
+    assert rows_of(encoded) == [[1], [3], [3], [], [2]]
+    assert rows_of(encoder.transform(np.array([[True], [False]]))) == [[0], [3]]
+
+
+def test_text_and_numbers_never_match() -> None:
+    numbers = FeatureSetEncoder().fit(np.array([[1], [2]]))
+    assert rows_of(numbers.transform(np.array([["1"], ["2"]]))) == [[2], [2]]
+    text = FeatureSetEncoder().fit(np.array([["1"], ["2"]]))
+    assert rows_of(text.transform(np.array([[1], [2]]))) == [[2], [2]]
+    assert rows_of(text.transform(np.array([["2"], ["10"], ["1"]]))) == [[1], [2], [0]]
+
+
+typed_tables = st.one_of(
+    st.lists(st.lists(st.integers(-4, 4), min_size=3, max_size=3), min_size=1, max_size=15).map(
+        lambda rows: np.array(rows, dtype=np.int64)
+    ),
+    st.lists(
+        st.lists(st.sampled_from([0.0, 0.5, 1.0, -2.0, np.nan]), min_size=3, max_size=3),
+        min_size=1,
+        max_size=15,
+    ).map(lambda rows: np.array(rows, dtype=np.float64)),
+    st.lists(
+        st.lists(st.sampled_from(["", "a", "b", "ab", "é", "10", "9"]), min_size=3, max_size=3),
+        min_size=1,
+        max_size=15,
+    ).map(lambda rows: np.array(rows, dtype=np.str_)),
+)
+
+
+@given(typed_tables, typed_tables)
+def test_typed_arrays_encode_like_arrays_of_objects(train: np.ndarray, test: np.ndarray) -> None:
+    # The dictionary path, taken for arrays of objects, is the reference; the vectorised path,
+    # taken for typed arrays, must give the same features. Every pair of types is tried, so
+    # this also covers a column that changes type between fit and transform.
+    typed = FeatureSetEncoder().fit(train)
+    reference = FeatureSetEncoder().fit(train.astype(object))
+    assert typed.categories_ == reference.categories_
+    assert typed.feature_values_ == reference.feature_values_
+    expected = rows_of(reference.transform(test.astype(object)))
+    assert rows_of(typed.transform(test)) == expected
+    assert rows_of(typed.transform(test.astype(object))) == expected
+    assert rows_of(reference.transform(test)) == expected

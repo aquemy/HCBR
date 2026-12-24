@@ -1,3 +1,5 @@
+#include <hcbr/io.hpp>
+
 #include "temp_dir.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -70,6 +72,15 @@ TEST_CASE("hcbr fit writes a model and summarises it", "[cli]") {
     CHECK_THAT(info.out, ContainsSubstring("visit order      shuffled"));
     CHECK_THAT(info.out, ContainsSubstring("seed             11"));
     CHECK_THAT(info.out, ContainsSubstring("prevalence       0.500000"));
+
+    SECTION("the same model on any number of threads") {
+        const auto threaded = (dir.path() / "threaded.hcbr").string();
+        const auto again = hcbr_command({"fit", "--cases", cases, "--labels", labels, "--model",
+                                         threaded, "--epochs", "3", "--policy", "same-class",
+                                         "--order", "shuffled", "--seed", "11", "--threads", "4"});
+        CHECK(again.code == 0);
+        CHECK(hcbr::read_file(threaded).value() == hcbr::read_file(model).value());
+    }
 }
 
 TEST_CASE("hcbr predict writes one answer per case", "[cli]") {
@@ -79,6 +90,20 @@ TEST_CASE("hcbr predict writes one answer per case", "[cli]") {
     CHECK(plain.code == 0);
     CHECK(plain.out == "1\n0\n1\n");
 
+    SECTION("on any number of threads") {
+        for (const std::string threads : {"1", "4", "0"}) {
+            const auto threaded = hcbr_command(
+                {"predict", "-m", example.model, "-c", example.cases, "--threads", threads});
+            CHECK(threaded.code == 0);
+            CHECK(threaded.out == plain.out);
+        }
+        const auto evaluated = hcbr_command({"evaluate", "-m", example.model, "-c", example.cases,
+                                             "-l", example.labels, "-j", "4"});
+        CHECK(evaluated.code == 0);
+        CHECK(evaluated.out == hcbr_command({"evaluate", "-m", example.model, "-c", example.cases,
+                                             "-l", example.labels})
+                                   .out);
+    }
     SECTION("with the support behind each answer") {
         const auto scored =
             hcbr_command({"predict", "-m", example.model, "-c", example.cases, "--scores"});

@@ -1,6 +1,7 @@
 #ifndef HCBR_MODEL_HPP
 #define HCBR_MODEL_HPP
 
+#include <hcbr/csr.hpp>
 #include <hcbr/dataset.hpp>
 #include <hcbr/decision.hpp>
 #include <hcbr/error.hpp>
@@ -74,7 +75,12 @@ public:
     /// Builds the partition, computes the intrinsic strengths and adjusts them on the training
     /// set. Fails with `Errc::invalid_argument` on an empty training set, and with the errors of
     /// `Partition::build`.
-    [[nodiscard]] static Result<Model> fit(const CaseSet& cases, const FitOptions& options = {});
+    ///
+    /// The strengths are computed on up to `threads` threads (0: one per hardware thread);
+    /// building the partition and training are sequential by nature. The model is the same to
+    /// the last bit whatever the number of threads.
+    [[nodiscard]] static Result<Model> fit(const CaseSet& cases, const FitOptions& options = {},
+                                           std::size_t threads = 1);
 
     /// Reassembles a model from its parts, as read from a file. Fails with `Errc::invalid_model`
     /// unless there is at least one case, one label per case, and one finite strength per element
@@ -122,14 +128,27 @@ public:
     [[nodiscard]] Prediction predict(std::span<const FeatureId> x, const DecisionRule& rule,
                                      Projector& projector) const;
 
+    /// Classifies every row of `cases`, on up to `threads` threads (0: one per hardware thread).
+    /// The answers are those of `predict` row by row, whatever the number of threads.
+    /// Preconditions: every row is strictly increasing; `validate(rule)` succeeds.
+    [[nodiscard]] std::vector<Prediction> predict_batch(const Csr<FeatureId>& cases,
+                                                        const DecisionRule& rule,
+                                                        std::size_t threads = 1) const;
+
+    /// Rows handed to a thread at a time by the batch functions: small enough to balance rows of
+    /// uneven size, large enough that handing them out costs nothing.
+    static constexpr std::size_t batch_block = 1024;
+
     /// A prediction with the contribution of every element behind it.
     /// Same preconditions as `predict`.
     [[nodiscard]] Explanation explain(std::span<const FeatureId> x, const DecisionRule& rule,
                                       Projector& projector) const;
 
     /// The `count` training cases that share the most with `x`, the closest first (ties by case
-    /// number). Cases that share nothing are never returned. Linear in the number of training
-    /// cases. Precondition: the features of `x` are distinct.
+    /// number). Cases that share nothing are never returned. Linear in the number of (element,
+    /// training case) pairs over the elements `x` meets; the size of the training set does not
+    /// add to it.
+    /// Precondition: the features of `x` are distinct.
     [[nodiscard]] std::vector<Neighbour>
     nearest_cases(std::span<const FeatureId> x, std::size_t count, Projector& projector) const;
 
