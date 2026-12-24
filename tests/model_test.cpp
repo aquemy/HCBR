@@ -1,6 +1,7 @@
 #include <hcbr/decision.hpp>
 #include <hcbr/error.hpp>
 #include <hcbr/model.hpp>
+#include <hcbr/partition.hpp>
 #include <hcbr/projection.hpp>
 #include <hcbr/strength.hpp>
 #include <hcbr/trainer.hpp>
@@ -12,6 +13,8 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -206,4 +209,178 @@ TEST_CASE("fitting twice gives the same model", "[model]") {
     }
     CHECK(a.options().seed == 7U);
     CHECK(a.labels().size() == sample.cases.size());
+}
+
+TEST_CASE("the paper's example, explained", "[model][explain][paper]") {
+    const Model model = fit(paper_example());
+    Projector projector;
+
+    // x2 = e3 + e5 + e6 + e7, of sizes 2, 1, 2 and 3: eight features.
+    const auto explanation = model.explain(ids({3, 4, 8, 9, 10, 11, 12, 13}), {}, projector);
+    CHECK(explanation.prediction.label == Label::negative);
+    REQUIRE(explanation.contributions.size() == 4U);
+
+    // The largest first: e7, which only the negative case contains, then e6, e5 and e3.
+    const std::vector<std::uint32_t> order{6, 5, 4, 2};
+    const std::vector<std::uint32_t> shared{3, 2, 1, 2};
+    const std::vector<double> value{(3.0 / 8) * (-27.0 / 142), (2.0 / 8) * (-575.0 / 7029),
+                                    (1.0 / 8) * (-971.0 / 28116), (2.0 / 8) * (14.0 / 2343)};
+    const std::vector<std::size_t> in_positive{0, 1, 1, 2};
+    for (std::size_t i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        const auto& contribution = explanation.contributions[i];
+        CHECK(contribution.element.value() == order[i]);
+        CHECK(contribution.shared == shared[i]);
+        CHECK(contribution.weight == static_cast<double>(shared[i]) / 8.0);
+        CHECK(contribution.value == Approx(value[i]).epsilon(1e-12));
+        CHECK(contribution.cases[index(Label::positive)] == in_positive[i]);
+        CHECK(contribution.cases[index(Label::negative)] == 1U);
+    }
+}
+
+TEST_CASE("an explanation accounts for the whole support", "[model][explain]") {
+    std::mt19937_64 rng{0xD6E8FEB86659FD93ULL};
+    Projector projector;
+    for (int trial = 0; trial < 400; ++trial) {
+        const auto sample = reference::random_sample(rng, 12);
+        const Model model = fit(sample, {.training = {.epochs = 2}, .seed = rng()});
+        // A case over a universe a little larger than the training one: known and unknown ids.
+        std::vector<std::uint32_t> raw;
+        for (std::uint32_t f = 0; f < 26; ++f) {
+            if (rng() % 3 == 0) {
+                raw.push_back(f);
+            }
+        }
+        const auto x = features(raw);
+        CAPTURE(trial, sample.cases, raw);
+
+        const auto explanation = model.explain(x, {}, projector);
+        const auto prediction = model.predict(x, {}, projector);
+        REQUIRE(explanation.prediction.label == prediction.label);
+        REQUIRE(explanation.prediction.basis == prediction.basis);
+        REQUIRE(explanation.prediction.support.net == prediction.support.net);
+
+        double net = 0.0;
+        std::array<double, 2> toward{};
+        std::size_t known = 0;
+        double previous = HUGE_VAL;
+        for (const auto& contribution : explanation.contributions) {
+            net += contribution.value;
+            known += contribution.shared;
+            for (std::size_t l = 0; l < 2; ++l) {
+                toward[l] += contribution.weight * contribution.mu[l];
+            }
+            REQUIRE(std::abs(contribution.value) <= previous);
+            previous = std::abs(contribution.value);
+
+            // The class counts, from the definition: training cases that contain the element.
+            const auto members = model.partition().features(contribution.element);
+            std::array<std::size_t, 2> counted{};
+            for (std::size_t c = 0; c < sample.cases.size(); ++c) {
+                const auto& features_of_case = sample.cases[c];
+                if (std::ranges::find(features_of_case, members.front().value()) !=
+                    features_of_case.end()) {
+                    ++counted[index(sample.labels[c])];
+                }
+            }
+            REQUIRE(contribution.cases == counted);
+        }
+        REQUIRE(known + prediction.support.discretionary == x.size());
+        REQUIRE(net == Approx(prediction.support.net).margin(1e-14).epsilon(1e-12));
+        for (std::size_t l = 0; l < 2; ++l) {
+            REQUIRE(toward[l] == Approx(prediction.support.toward[l]).margin(1e-14).epsilon(1e-12));
+        }
+    }
+}
+
+TEST_CASE("the nearest cases are the training cases that share the most", "[model][explain]") {
+    const Model model = fit(paper_example());
+    Projector projector;
+    const auto x2 = ids({3, 4, 8, 9, 10, 11, 12, 13});
+
+    // x2 itself, then x1 (shares e3 and e6: 4 of 8) and x3 (shares e3 and e5: 3 of 8).
+    const auto nearest = model.nearest_cases(x2, 5, projector);
+    REQUIRE(nearest.size() == 3U);
+    CHECK(nearest[0] ==
+          hcbr::Neighbour{.id = hcbr::CaseId{1}, .label = Label::negative, .shared = 1.0});
+    CHECK(nearest[1] ==
+          hcbr::Neighbour{.id = hcbr::CaseId{0}, .label = Label::positive, .shared = 0.5});
+    CHECK(nearest[2] ==
+          hcbr::Neighbour{.id = hcbr::CaseId{2}, .label = Label::positive, .shared = 0.375});
+
+    SECTION("no more than asked for") {
+        const auto two = model.nearest_cases(x2, 2, projector);
+        REQUIRE(two.size() == 2U);
+        CHECK(two[0].id == hcbr::CaseId{1});
+        CHECK(two[1].id == hcbr::CaseId{0});
+        CHECK(model.nearest_cases(x2, 0, projector).empty());
+    }
+    SECTION("a case that shares nothing has no neighbour") {
+        CHECK(model.nearest_cases(ids({100, 200}), 5, projector).empty());
+        CHECK(model.nearest_cases({}, 5, projector).empty());
+    }
+    SECTION("unknown features lower every share") {
+        // Half of the case is unknown to the model.
+        const auto diluted = model.nearest_cases(
+            ids({3, 4, 8, 9, 10, 11, 12, 13, 100, 101, 102, 103, 104, 105, 106, 107}), 1,
+            projector);
+        REQUIRE(diluted.size() == 1U);
+        CHECK(diluted[0].id == hcbr::CaseId{1});
+        CHECK(diluted[0].shared == 0.5);
+    }
+    SECTION("equal shares are ordered by case number") {
+        const Model twins =
+            fit({.cases = {{5, 6}, {1, 2}, {1, 2}, {1, 2, 3}},
+                 .labels = {Label::negative, Label::positive, Label::negative, Label::positive}});
+        const auto found = twins.nearest_cases(ids({1, 2}), 4, projector);
+        REQUIRE(found.size() == 3U);
+        CHECK(found[0].id == hcbr::CaseId{1});
+        CHECK(found[1].id == hcbr::CaseId{2});
+        CHECK(found[2].id == hcbr::CaseId{3});
+        CHECK(found[0].shared == 1.0);
+        CHECK(found[2].shared == 1.0);
+    }
+}
+
+TEST_CASE("a model is reassembled from its parts, or refused", "[model]") {
+    const Model model = fit(paper_example(), {.seed = 3});
+    const auto parts = [&model] {
+        return hcbr::PerClass{
+            std::vector<double>(model.mu(Label::negative).begin(), model.mu(Label::negative).end()),
+            std::vector<double>(model.mu(Label::positive).begin(),
+                                model.mu(Label::positive).end())};
+    };
+    const std::vector<Label> labels(model.labels().begin(), model.labels().end());
+    const auto refused = [](const hcbr::Result<Model>& result) {
+        return !result.has_value() && result.error().code == Errc::invalid_model;
+    };
+
+    const auto same = Model::from_parts(model.partition(), parts(), labels, model.options(), {0});
+    REQUIRE(same.has_value());
+    CHECK(same->partition() == model.partition());
+    CHECK(same->prevalence() == model.prevalence());
+    Projector projector;
+    CHECK(same->support(ids({0, 3, 9}), projector).net ==
+          model.support(ids({0, 3, 9}), projector).net);
+
+    SECTION("one label too few") {
+        CHECK(refused(Model::from_parts(model.partition(), parts(),
+                                        {Label::positive, Label::negative}, {}, {})));
+    }
+    SECTION("no case at all") {
+        CHECK(refused(Model::from_parts(hcbr::Partition{}, {}, {}, {}, {})));
+    }
+    SECTION("a strength missing") {
+        auto mu = parts();
+        mu[0].pop_back();
+        CHECK(refused(Model::from_parts(model.partition(), mu, labels, {}, {})));
+    }
+    SECTION("a strength that is not finite") {
+        auto mu = parts();
+        mu[1][2] = std::nan("");
+        CHECK(refused(Model::from_parts(model.partition(), mu, labels, {}, {})));
+        mu = parts();
+        mu[0][0] = HUGE_VAL;
+        CHECK(refused(Model::from_parts(model.partition(), mu, labels, {}, {})));
+    }
 }

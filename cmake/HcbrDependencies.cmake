@@ -25,3 +25,15 @@ macro(hcbr_fetch_catch2)
     list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
   endif()
 endmacro()
+
+function(hcbr_fetch_cli11)
+  FetchContent_Declare(
+    CLI11
+    URL https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.7.2.tar.gz
+    URL_HASH SHA256=46eef3101da70852ec7af026e09d485ccee81813331c8c6052d39344443b83da
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SYSTEM
+    FIND_PACKAGE_ARGS 2.4
+  )
+  FetchContent_MakeAvailable(CLI11)
+endfunction()

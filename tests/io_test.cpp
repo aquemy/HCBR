@@ -4,23 +4,21 @@
 #include <hcbr/types.hpp>
 
 #include "support.hpp"
+#include "temp_dir.hpp"
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <ios>
-#include <random>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
 using hcbr::CaseId;
 using hcbr::Errc;
 using hcbr::Label;
 using hcbr::test::numbers;
+using hcbr::test::TempDir;
 
 namespace {
 
@@ -35,41 +33,6 @@ Rows parsed_rows(std::string_view text) {
     }
     return rows;
 }
-
-/// A directory that exists for the duration of one test.
-class TempDir {
-public:
-    TempDir()
-        : path_{std::filesystem::temp_directory_path() /
-                ("hcbr-test-" + std::to_string(std::random_device{}()))} {
-        std::filesystem::create_directories(path_);
-    }
-
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-    TempDir(TempDir&&) = delete;
-    TempDir& operator=(TempDir&&) = delete;
-
-    ~TempDir() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path_, ignored);
-    }
-
-    [[nodiscard]] std::filesystem::path write(std::string_view name,
-                                              std::string_view content) const {
-        const auto file = path_ / name;
-        std::ofstream out{file, std::ios::binary};
-        out << content;
-        return file;
-    }
-
-    [[nodiscard]] const std::filesystem::path& path() const noexcept {
-        return path_;
-    }
-
-private:
-    std::filesystem::path path_;
-};
 
 } // namespace
 

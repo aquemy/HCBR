@@ -74,6 +74,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/corpus"
           build/fuzz/fuzz/parse_fuzz "$RUNNER_TEMP/corpus" fuzz/corpus/parse \
             -max_total_time=60 -max_len=4096 -print_final_stats=1
+      - name: model_fuzz
+        run: |
+          mkdir -p "$RUNNER_TEMP/model-corpus"
+          build/fuzz/fuzz/model_fuzz "$RUNNER_TEMP/model-corpus" fuzz/corpus/model \
+            -max_total_time=60 -max_len=4096 -print_final_stats=1
 
   lint:
     name: format and static analysis
