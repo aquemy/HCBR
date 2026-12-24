@@ -1,60 +1,61 @@
-# Hypergraph Case-Base Reasoner
+cmake_minimum_required(VERSION 3.25)
 
-######################################################################################
-### 0) Check the CMake version
-######################################################################################
+project(
+  hcbr
+  VERSION 0.2.0
+  DESCRIPTION "Hypergraph Case-Based Reasoning"
+  HOMEPAGE_URL "https://github.com/aquemy/HCBR"
+  LANGUAGES CXX
+)
 
-cmake_minimum_required(VERSION 2.8 FATAL_ERROR)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-######################################################################################
-### 1) Define the project
-######################################################################################
+option(HCBR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(HCBR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(HCBR_HARDENING "Enable the standard library's bounds and precondition checks" OFF)
+option(HCBR_COVERAGE "Instrument the build for coverage" OFF)
+set(HCBR_SANITIZE "" CACHE STRING "Sanitizers to enable, as a list: address;undefined or thread")
+set(HCBR_CLANG_TIDY "" CACHE STRING "clang-tidy command line to run on our targets (empty: off)")
 
-## Name
-project("H-CBR")
+if(PROJECT_IS_TOP_LEVEL)
+  # One language standard for the whole build. Dependencies do not link to hcbr, so the PUBLIC
+  # cxx_std_23 below never reaches them, and a test framework built as C++14 lacks the
+  # std::string_view support that C++23 tests call into.
+  set(CMAKE_CXX_STANDARD 23)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  endif()
+endif()
 
-## Language
-enable_language(CXX)
+include(HcbrWarnings)
+include(HcbrInstrumentation)
 
-######################################################################################
-### 2) Include CMake files
-######################################################################################
+# Sanitizers, hardening and coverage change the code every translation unit emits, so they apply to
+# the whole build, dependencies included. Warnings apply to our own targets only.
+hcbr_enable_instrumentation()
 
-## Configuration file
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Config.cmake)
+# The version is written once, in project() above, and generated into a header from there.
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/hcbr/version.hpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/hcbr/version.hpp"
+  @ONLY
+)
 
-## Build type and flags
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildType.cmake)
+add_library(hcbr src/version.cpp)
+add_library(hcbr::hcbr ALIAS hcbr)
+target_compile_features(hcbr PUBLIC cxx_std_23)
+target_include_directories(
+  hcbr
+  PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+         "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>"
+         "$<INSTALL_INTERFACE:include>"
+)
+hcbr_set_warnings(hcbr)
 
-## Dependencies
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
-
-## Custom Targets file
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Target.cmake)
-
-add_subdirectory(doc)
-
-######################################################################################
-### 3) Define and add module paths
-######################################################################################
-
-## Paths
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
-
-set(FILES
-	#src/io.cpp
-    #src/utils.cpp
-    )
-
-#add_executable(hcbr src/sequence.cpp ${FILES})
-add_executable(hcbr_learning src/learning_sequence.cpp ${FILES})
-target_link_libraries(hcbr_learning -lstdc++fs)
-
-add_executable(ensemble src/ensemble.cpp ${FILES})
-target_link_libraries(ensemble -lstdc++fs)
-######################################################################################
-### 3) Include Tests
-######################################################################################
-
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Tests.cmake)
+if(HCBR_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  CTEST_PARALLEL_LEVEL: 4
+
+jobs:
+  build:
+    name: ${{ matrix.name }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [dev, release]
+        name: [gcc-15, clang-22, gcc-14 (floor), apple-clang, apple-clang (floor)]
+        include:
+          - { name: gcc-15, os: ubuntu-26.04, cxx: g++-15 }
+          - { name: clang-22, os: ubuntu-26.04, cxx: clang++-22 }
+          - { name: gcc-14 (floor), os: ubuntu-24.04, cxx: g++-14 }
+          - { name: apple-clang, os: macos-26, cxx: clang++ }
+          - { name: apple-clang (floor), os: macos-15, cxx: clang++ }
+        # Hosted macOS runners are scarce. The optimised build is covered on Linux by three
+        # compilers; on macOS the hardened debug build is the one that finds things.
+        exclude:
+          - { name: apple-clang, preset: release }
+          - { name: apple-clang (floor), preset: release }
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
+  sanitizers:
+    name: ${{ matrix.preset }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [asan-ubsan, tsan]
+    env:
+      CXX: clang++-22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
+  lint:
+    name: format and static analysis
+    runs-on: ubuntu-26.04
+    env:
+      CXX: clang++-22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: pre-commit (formatting and file hygiene)
+        # The same hooks, versions and file selection as a local commit.
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+      - name: clang-tidy
+        run: |
+          cmake --preset tidy -DHCBR_CLANG_TIDY="clang-tidy-22;--warnings-as-errors=*"
+          cmake --build --preset tidy
