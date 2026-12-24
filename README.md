@@ -151,6 +151,23 @@ is wrong.
 A model file is self-contained and the same on every platform; fitting the same cases with the
 same options always writes the same bytes. Its layout is documented in `include/hcbr/model_io.hpp`.
 
+## Data
+
+The repository holds no dataset. `data/manifest.toml` lists seven public ones (adult, breast,
+heart, mushrooms, phishing, skin, splice) with, for each, where it comes from, its licence, its
+size and its SHA-256; `tools/fetch_data.py` downloads them into `data/` and keeps a file only if
+it matches:
+
+```
+python tools/fetch_data.py              # every dataset
+python tools/fetch_data.py adult skin   # some
+python tools/fetch_data.py --check      # verify what is there, download nothing
+```
+
+The same file is a module: `fetch_data.load("adult")` reads a dataset as a table of text cells
+and 0/1 labels, ready for `HCBRClassifier`. How each file is laid out (which label is the positive
+class, which columns to skip, what marks a missing value) is written in the manifest, not in code.
+
 ## Performance
 
 Every stage takes time proportional to the total number of features over the cases: building the

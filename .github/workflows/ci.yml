@@ -127,12 +127,15 @@ jobs:
           -C cmake.define.HCBR_WARNINGS_AS_ERRORS=ON
       - name: Format and lint
         run: |
-          uv run --no-sync ruff format --check python
-          uv run --no-sync ruff check python
+          uv run --no-sync ruff format --check python tools
+          uv run --no-sync ruff check python tools
       - name: Type check
         run: uv run --no-sync mypy
       - name: Test
         run: uv run --no-sync pytest
+      - name: Fetch two datasets and check them against the manifest
+        if: matrix.python == '3.12'
+        run: uv run --no-sync python tools/fetch_data.py breast heart
 
   python-package:
     name: python / wheel on the oldest supported dependencies

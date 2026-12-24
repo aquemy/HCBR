@@ -1,0 +1,103 @@
+# The datasets are not kept in the tree. `tools/fetch_data.py` downloads each file listed here
+# and refuses it unless it has the size and the SHA-256 written below.
+#
+# format: how a line of the file is read.
+#   "ids"      the label, then the numbers of the binary features the case has
+#   "svmlight" the label, then `column:value` pairs; a column a line does not list has no value
+#   "csv"      comma-separated cells; `label_column`, `drop_columns` and `missing` say which
+# positive: the label that becomes class 1; every other label must be `negative`.
+#
+# licence: the UCI Machine Learning Repository publishes its datasets under CC BY 4.0, as each
+# dataset's page states. The files marked "LIBSVM" are the encodings distributed on the LIBSVM
+# binary datasets page (https://www.csie.ntu.edu.tw/~cjlin/libsvmtools/datasets/binary.html),
+# which names its source for each and states no terms of its own. Checked on 2026-12-24.
+
+[source]
+url = "https://raw.githubusercontent.com/aquemy/HCBR/bc61cf0ca0629119c8d29b146890873f92a46835/data/{file}"
+
+[datasets.adult]
+file = "adult.txt"
+sha256 = "77201254af5a843d794436b75fc64d42611b28a3f7acb234ea61af44f036436f"
+bytes = 1426691
+cases = 32561
+format = "ids"
+positive = "+1"
+negative = "-1"
+origin = "LIBSVM, a9a (training part); source given there: UCI / Adult"
+reference = "Adult, UCI Machine Learning Repository, https://doi.org/10.24432/C5XW20"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.breast]
+file = "breast.txt"
+sha256 = "81add727690ddfdfffe60d06dfc915848ce8639c3cafc37b5b44604d334c444c"
+bytes = 19888
+cases = 699
+format = "csv"
+label_column = 10
+drop_columns = [0] # the sample code number
+missing = "?"
+positive = "4"
+negative = "2"
+origin = "UCI, Breast Cancer Wisconsin (Original)"
+reference = "Breast Cancer Wisconsin (Original), UCI Machine Learning Repository, https://doi.org/10.24432/C5HP4Z"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.heart]
+file = "heart.txt"
+sha256 = "9e1cd7fedd972cca9e37e7234c3f71b7b5dc9e905136252c284e355ee9f8e76f"
+bytes = 42380
+cases = 270
+format = "svmlight"
+positive = "1"
+negative = "0"
+origin = "LIBSVM, heart; source given there: Statlog / Heart"
+reference = "Statlog (Heart), UCI Machine Learning Repository, https://doi.org/10.24432/C57303"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.mushrooms]
+file = "mushrooms.txt"
+sha256 = "b0d855abdc099142ea4fadb3b8c6cea523ce290e12591be1704e5c85d8a4160a"
+bytes = 879711
+cases = 8124
+format = "svmlight"
+positive = "1"
+negative = "0"
+origin = "LIBSVM, mushrooms; source given there: UCI / mushrooms"
+reference = "Mushroom, UCI Machine Learning Repository, https://doi.org/10.24432/C5959T"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.phishing]
+file = "phishing.txt"
+sha256 = "0b0ca40e17bc95e909bfa587c408bf69904571ace01dea26e34cafc464f2da93"
+bytes = 3620167
+cases = 11055
+format = "svmlight"
+positive = "1"
+negative = "0"
+origin = "LIBSVM, phishing; source given there: UCI / Phishing Websites"
+reference = "Phishing Websites, UCI Machine Learning Repository, https://doi.org/10.24432/C51W2X"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.skin]
+file = "skin.txt"
+sha256 = "d3adb750260b2f96d55de8bb272a45a17242c1803cc45486c4bb825cab309e52"
+bytes = 4626103
+cases = 245057
+format = "svmlight"
+positive = "1"
+negative = "2"
+origin = "LIBSVM, skin_nonskin; source given there: UCI / Skin Segmentation Data Set"
+reference = "Skin Segmentation, UCI Machine Learning Repository, https://doi.org/10.24432/C5T30C"
+licence = "CC BY 4.0 (UCI)"
+
+[datasets.splice]
+file = "splice.txt"
+sha256 = "4ac8c916aa0feb37f1a904db9c32e82e42b7fc7821bf7f1281f2702c5f8653c1"
+bytes = 2268477
+cases = 3175
+format = "svmlight"
+positive = "1"
+negative = "-1"
+origin = "LIBSVM, splice (training and testing parts together); source given there: Delve / splice"
+reference = "Molecular Biology (Splice-junction Gene Sequences), UCI Machine Learning Repository, https://doi.org/10.24432/C5M888"
+licence = "CC BY 4.0 for the UCI dataset the Delve task was derived from; no terms stated for the Delve or LIBSVM files"

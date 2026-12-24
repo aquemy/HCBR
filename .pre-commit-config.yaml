@@ -1,12 +1,8 @@
-# Files the build does not compile yet are left as they are until they are ported; that part of
-# the list shrinks with each port. Fuzzing seeds are byte-exact inputs and are never rewritten.
+# The papers are kept as published. Fuzzing seeds are byte-exact inputs and are never rewritten.
 exclude: >-
   (?x)^(
-    src/(casebase|casebase_optimized|ensemble|hcbr|learning_sequence|sequence|utils)\.cpp
-    | include/(json\.hpp|tclap/.*)
-    | (bindings|data|experiments|papers|results|script|utils)/.*
+    papers/.*
     | fuzz/corpus/.*
-    | params.*\.json
   )$
 
 repos:
