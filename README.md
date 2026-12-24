@@ -206,6 +206,8 @@ builds one fuzz target per function that reads untrusted bytes; seeds are in `fu
 
 # Publications
 
-- **Binary Classification With Hypergraph Case-Based Reasoning**, DOLAP 2018, Alexandre Quemy [[pdf]](http://ceur-ws.org/Vol-2062/paper06.pdf)
-- **Binary Classification In Unstructured Space With Hypergraph Case-Based Reasoning**, submitted to Information Systems, Alexandre Quemy
+To cite this work, see [CITATION.cff](CITATION.cff).
+
+- **Binary classification in unstructured space with hypergraph case-based reasoning**, Alexandre Quemy, Information Systems 85, 92-113, 2019. [doi:10.1016/j.is.2019.03.005](https://doi.org/10.1016/j.is.2019.03.005)
+- **Binary Classification With Hypergraph Case-Based Reasoning**, Alexandre Quemy, DOLAP 2018, CEUR Workshop Proceedings 2062. [[pdf]](https://ceur-ws.org/Vol-2062/paper06.pdf)
 - **Predicting Justice decisions with Hypergraph Case-Based Reasoning**, To appear, Alexandre Quemy

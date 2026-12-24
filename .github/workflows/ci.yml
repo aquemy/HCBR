@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of a pull request. On master every commit is a group of its own:
+# a group holds one running and one waiting run at most, so a shared group would drop the run of
+# a commit that is still waiting for a runner when the next one is merged.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 env:
