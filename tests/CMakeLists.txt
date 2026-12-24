@@ -12,6 +12,7 @@ add_executable(
   metrics_test.cpp
   model_io_test.cpp
   model_test.cpp
+  parallel_test.cpp
   partition_test.cpp
   projection_test.cpp
   random_test.cpp

@@ -10,6 +10,7 @@
 #include <hcbr/error.hpp>
 #include <hcbr/model.hpp>
 #include <hcbr/model_io.hpp>
+#include <hcbr/parallel.hpp>
 #include <hcbr/partition.hpp>
 #include <hcbr/projection.hpp>
 #include <hcbr/strength.hpp>
@@ -24,12 +25,14 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -199,7 +202,7 @@ Rows rows_of(const In<std::int64_t>& indptr, const In<std::uint32_t>& indices) {
 
 Model fit(const In<std::int64_t>& indptr, const In<std::uint32_t>& indices,
           const In<std::uint8_t>& labels, SupportPolicy support, std::size_t epochs,
-          VisitOrder order, std::uint64_t seed) {
+          VisitOrder order, std::uint64_t seed, std::size_t threads) {
     const Rows rows = rows_of(indptr, indices);
     const auto given = span_of(labels);
 
@@ -235,9 +238,11 @@ Model fit(const In<std::int64_t>& indptr, const In<std::uint32_t>& indices,
             if (!cases) {
                 return std::unexpected<Error>{std::move(cases).error()};
             }
-            return Model::fit(*cases, FitOptions{.support = support,
-                                                 .training = {.epochs = epochs, .order = order},
-                                                 .seed = seed});
+            return Model::fit(*cases,
+                              FitOptions{.support = support,
+                                         .training = {.epochs = epochs, .order = order},
+                                         .seed = seed},
+                              threads);
         }();
     }
     if (!model) {
@@ -250,7 +255,8 @@ using Predictions = std::tuple<Owned<std::uint8_t>, Owned<double>, OwnedPairs, O
                                Owned<std::uint8_t>>;
 
 Predictions predict(const Model& model, const In<std::int64_t>& indptr,
-                    const In<std::uint32_t>& indices, const DecisionRule& rule) {
+                    const In<std::uint32_t>& indices, const DecisionRule& rule,
+                    std::size_t threads) {
     const Rows rows = rows_of(indptr, indices);
     const std::size_t count = rows.count();
     std::vector<std::uint8_t> labels(count);
@@ -259,27 +265,43 @@ Predictions predict(const Model& model, const In<std::int64_t>& indptr,
     std::vector<std::uint64_t> unknown(count);
     std::vector<std::uint8_t> basis(count);
 
-    std::optional<Error> failure;
+    // The refused row with the smallest number, so that the error does not depend on the threads.
+    std::optional<std::pair<std::size_t, Error>> failure;
+    std::mutex failure_mutex;
     {
         const nb::gil_scoped_release release;
-        Projector projector;
-        std::vector<FeatureId> x;
-        for (std::size_t i = 0; i < count; ++i) {
-            if (auto valid = rows.row(i, x); !valid) {
-                failure = std::move(valid).error();
-                break;
-            }
-            const hcbr::Prediction prediction = model.predict(x, rule, projector);
-            labels[i] = std::to_underlying(prediction.label);
-            net[i] = prediction.support.net;
-            toward[2 * i] = prediction.support.toward[0];
-            toward[(2 * i) + 1] = prediction.support.toward[1];
-            unknown[i] = prediction.support.discretionary;
-            basis[i] = static_cast<std::uint8_t>(prediction.basis);
-        }
+
+        // Scratch memory of one thread: a projector and the row being classified.
+        struct Scratch {
+            Projector projector;
+            std::vector<FeatureId> x;
+        };
+
+        std::vector<Scratch> scratch(std::min(hcbr::thread_count(threads), count));
+        hcbr::parallel_for(count, scratch.size(), Model::batch_block,
+                           [&](std::size_t first, std::size_t last, std::size_t worker) {
+                               auto& [projector, x] = scratch[worker];
+                               for (std::size_t i = first; i < last; ++i) {
+                                   if (auto valid = rows.row(i, x); !valid) {
+                                       const std::scoped_lock lock{failure_mutex};
+                                       if (!failure || i < failure->first) {
+                                           failure.emplace(i, std::move(valid).error());
+                                       }
+                                       return;
+                                   }
+                                   const hcbr::Prediction prediction =
+                                       model.predict(x, rule, projector);
+                                   labels[i] = std::to_underlying(prediction.label);
+                                   net[i] = prediction.support.net;
+                                   toward[2 * i] = prediction.support.toward[0];
+                                   toward[(2 * i) + 1] = prediction.support.toward[1];
+                                   unknown[i] = prediction.support.discretionary;
+                                   basis[i] = static_cast<std::uint8_t>(prediction.basis);
+                               }
+                           });
     }
     if (failure) {
-        raise(*failure);
+        raise(failure->second);
     }
     const Kept<double> pairs = keep(std::move(toward));
     return {owned(std::move(labels)), owned(std::move(net)),
@@ -444,12 +466,15 @@ NB_MODULE(_core, module) {
     nb::class_<Model>(module, "Model", "A fitted model. Immutable.")
         .def_static("fit", &fit, "indptr"_a, "indices"_a, "labels"_a, nb::kw_only(),
                     "support"_a = SupportPolicy::all_cases, "epochs"_a = 1,
-                    "order"_a = VisitOrder::as_given, "seed"_a = 0,
+                    "order"_a = VisitOrder::as_given, "seed"_a = 0, "threads"_a = 1,
                     "Fits a model on cases given as the `indptr` and `indices` arrays of a CSR "
-                    "matrix (ids strictly increasing in each row) and one 0/1 label per case.")
-        .def("predict", &predict, "indptr"_a, "indices"_a, "rule"_a,
-             "Classifies each row. Returns `(labels, support, support_toward, n_unknown, "
-             "basis)`, one entry per row; `support_toward` has one column per class.")
+                    "matrix (ids strictly increasing in each row) and one 0/1 label per case. "
+                    "The strengths are computed on up to `threads` threads (0: one per hardware "
+                    "thread); the model does not depend on their number.")
+        .def("predict", &predict, "indptr"_a, "indices"_a, "rule"_a, "threads"_a = 1,
+             "Classifies each row, on up to `threads` threads (0: one per hardware thread). "
+             "Returns `(labels, support, support_toward, n_unknown, basis)`, one entry per row; "
+             "`support_toward` has one column per class. The answers do not depend on `threads`.")
         .def(
             "explain",
             [](const Model& model, const In<std::uint32_t>& features, const DecisionRule& rule) {

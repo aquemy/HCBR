@@ -90,14 +90,14 @@ class Model:
     """A fitted model. Immutable."""
 
     @staticmethod
-    def fit(indptr: Annotated[NDArray[numpy.int64], dict(shape=(None,), order='C', device='cpu', writable=False)], indices: Annotated[NDArray[numpy.uint32], dict(shape=(None,), order='C', device='cpu', writable=False)], labels: Annotated[NDArray[numpy.uint8], dict(shape=(None,), order='C', device='cpu', writable=False)], *, support: SupportPolicy = SupportPolicy.all_cases, epochs: int = 1, order: VisitOrder = VisitOrder.as_given, seed: int = 0) -> Model:
+    def fit(indptr: Annotated[NDArray[numpy.int64], dict(shape=(None,), order='C', device='cpu', writable=False)], indices: Annotated[NDArray[numpy.uint32], dict(shape=(None,), order='C', device='cpu', writable=False)], labels: Annotated[NDArray[numpy.uint8], dict(shape=(None,), order='C', device='cpu', writable=False)], *, support: SupportPolicy = SupportPolicy.all_cases, epochs: int = 1, order: VisitOrder = VisitOrder.as_given, seed: int = 0, threads: int = 1) -> Model:
         """
-        Fits a model on cases given as the `indptr` and `indices` arrays of a CSR matrix (ids strictly increasing in each row) and one 0/1 label per case.
+        Fits a model on cases given as the `indptr` and `indices` arrays of a CSR matrix (ids strictly increasing in each row) and one 0/1 label per case. The strengths are computed on up to `threads` threads (0: one per hardware thread); the model does not depend on their number.
         """
 
-    def predict(self, indptr: Annotated[NDArray[numpy.int64], dict(shape=(None,), order='C', device='cpu', writable=False)], indices: Annotated[NDArray[numpy.uint32], dict(shape=(None,), order='C', device='cpu', writable=False)], rule: DecisionRule) -> tuple[Annotated[NDArray[numpy.uint8], dict(shape=(None,))], Annotated[NDArray[numpy.float64], dict(shape=(None,))], Annotated[NDArray[numpy.float64], dict(shape=(None, 2))], Annotated[NDArray[numpy.uint64], dict(shape=(None,))], Annotated[NDArray[numpy.uint8], dict(shape=(None,))]]:
+    def predict(self, indptr: Annotated[NDArray[numpy.int64], dict(shape=(None,), order='C', device='cpu', writable=False)], indices: Annotated[NDArray[numpy.uint32], dict(shape=(None,), order='C', device='cpu', writable=False)], rule: DecisionRule, threads: int = 1) -> tuple[Annotated[NDArray[numpy.uint8], dict(shape=(None,))], Annotated[NDArray[numpy.float64], dict(shape=(None,))], Annotated[NDArray[numpy.float64], dict(shape=(None, 2))], Annotated[NDArray[numpy.uint64], dict(shape=(None,))], Annotated[NDArray[numpy.uint8], dict(shape=(None,))]]:
         """
-        Classifies each row. Returns `(labels, support, support_toward, n_unknown, basis)`, one entry per row; `support_toward` has one column per class.
+        Classifies each row, on up to `threads` threads (0: one per hardware thread). Returns `(labels, support, support_toward, n_unknown, basis)`, one entry per row; `support_toward` has one column per class. The answers do not depend on `threads`.
         """
 
     def explain(self, features: Annotated[NDArray[numpy.uint32], dict(shape=(None,), order='C', device='cpu', writable=False)], rule: DecisionRule) -> Explanation:

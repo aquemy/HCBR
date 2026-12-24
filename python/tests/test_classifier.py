@@ -388,3 +388,29 @@ def test_training_can_stall_on_two_column_tables() -> None:
 def test_unseen_sentinel_survives_pickling() -> None:
     assert pickle.loads(pickle.dumps(UNSEEN)) is UNSEEN
     assert repr(UNSEEN) == "UNSEEN"
+
+
+def test_answers_do_not_depend_on_n_jobs() -> None:
+    rng = np.random.default_rng(3)
+    # Several blocks of rows for the threads to share, with values unseen in training.
+    X = rng.integers(0, 6, size=(5000, 5))
+    y = (X[:, 0] + X[:, 1] + rng.integers(0, 3, size=5000) > 6).astype(int)
+    X_new = rng.integers(0, 8, size=(4000, 5))
+    model = HCBRClassifier(max_unknown_share=0.3, random_state=0).fit(X, y)
+    expected_labels = model.predict(X_new)
+    expected_support = model.decision_function(X_new)
+    for n_jobs in (1, 2, 3, -1):
+        model.set_params(n_jobs=n_jobs)
+        assert np.array_equal(model.predict(X_new), expected_labels)
+        assert np.array_equal(model.decision_function(X_new), expected_support)
+    with pytest.raises(ValueError, match="n_jobs == 0"):
+        model.set_params(n_jobs=0).predict(X_new)
+
+
+def test_the_model_does_not_depend_on_n_jobs() -> None:
+    rng = np.random.default_rng(8)
+    X = rng.integers(0, 40, size=(3000, 6))
+    y = (X[:, 0] + rng.integers(0, 20, size=3000) > 30).astype(int)
+    expected = HCBRClassifier(random_state=4).fit(X, y).model_.to_bytes()
+    for n_jobs in (2, -1):
+        assert HCBRClassifier(random_state=4, n_jobs=n_jobs).fit(X, y).model_.to_bytes() == expected

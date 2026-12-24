@@ -37,6 +37,16 @@ public:
     /// Precondition: the features of `x` are distinct.
     [[nodiscard]] Projection project(const Partition& partition, std::span<const FeatureId> x);
 
+    /// Scratch memory for a query that accumulates one number per training case: `count` values,
+    /// all zero. Whoever writes to it sets what it wrote back to zero before returning, so that
+    /// the next query finds zeros without anyone clearing the whole array.
+    [[nodiscard]] std::span<double> per_case(std::size_t count) {
+        if (per_case_.size() < count) {
+            per_case_.resize(count, 0.0);
+        }
+        return std::span<double>{per_case_}.first(count);
+    }
+
 private:
     std::vector<Overlap> overlaps_;
     // Per element: the call that last met it, and its position in `overlaps_` during that call.
@@ -44,6 +54,7 @@ private:
     std::vector<std::uint64_t> met_in_call_;
     std::vector<std::uint32_t> position_;
     std::uint64_t call_ = 0;
+    std::vector<double> per_case_;
 };
 
 } // namespace hcbr

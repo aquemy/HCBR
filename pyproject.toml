@@ -21,7 +21,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Typing :: Typed",
 ]
-dependencies = ["numpy>=2.0", "scipy>=1.13", "scikit-learn>=1.6"]
+dependencies = ["numpy>=2.0", "scipy>=1.13", "scikit-learn>=1.6", "joblib>=1.2"]
 
 [project.urls]
 Homepage = "https://github.com/aquemy/HCBR"
@@ -120,7 +120,7 @@ strict = true
 files = ["python/hcbr"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "scipy.*"]
+module = ["sklearn.*", "scipy.*", "joblib.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -328,3 +328,30 @@ def test_version() -> None:
 
     assert hcbr.__version__ == _core.version
     assert hcbr.__version__.count(".") == 2
+
+
+def test_prediction_is_the_same_on_any_number_of_threads() -> None:
+    rng = np.random.default_rng(11)
+    rows = [np.flatnonzero(rng.random(30) < 0.3) for _ in range(4000)]
+    indptr, indices = to_csr(rows)
+    labels = rng.integers(0, 2, size=len(rows)).astype(np.uint8)
+    model = _core.Model.fit(indptr, indices, labels)
+    rule = _core.DecisionRule()
+    expected = model.predict(indptr, indices, rule)
+    for threads in (2, 5, 0):
+        for got, wanted in zip(
+            model.predict(indptr, indices, rule, threads), expected, strict=True
+        ):
+            assert np.array_equal(got, wanted)
+
+
+def test_the_first_refused_row_is_reported_on_any_number_of_threads() -> None:
+    rows = [np.array([1, 2, 3]) for _ in range(6000)]
+    indptr, indices = to_csr(rows)
+    model = _core.Model.fit(indptr, indices, np.zeros(len(rows), dtype=np.uint8))
+    broken = indices.copy()
+    for row in (5100, 1500, 3300):  # in three different blocks; 1500 is the first
+        broken[3 * row : 3 * row + 3] = [3, 2, 1]
+    for threads in (1, 2, 8):
+        with pytest.raises(ValueError, match="row 1500 "):
+            model.predict(indptr, broken, _core.DecisionRule(), threads)

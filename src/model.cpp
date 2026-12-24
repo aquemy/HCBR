@@ -1,8 +1,10 @@
+#include <hcbr/csr.hpp>
 #include <hcbr/dataset.hpp>
 #include <hcbr/decision.hpp>
 #include <hcbr/detail/random.hpp>
 #include <hcbr/error.hpp>
 #include <hcbr/model.hpp>
+#include <hcbr/parallel.hpp>
 #include <hcbr/partition.hpp>
 #include <hcbr/projection.hpp>
 #include <hcbr/strength.hpp>
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <span>
 #include <string>
 #include <utility>
@@ -36,7 +39,7 @@ double draw_for(std::uint64_t seed, std::span<const FeatureId> x) noexcept {
 
 } // namespace
 
-Result<Model> Model::fit(const CaseSet& cases, const FitOptions& options) {
+Result<Model> Model::fit(const CaseSet& cases, const FitOptions& options, std::size_t threads) {
     if (cases.empty()) {
         return fail(Errc::invalid_argument, "a model cannot be fitted on an empty set of cases");
     }
@@ -49,7 +52,8 @@ Result<Model> Model::fit(const CaseSet& cases, const FitOptions& options) {
     model.partition_ = std::move(*partition);
     model.labels_.assign(cases.labels().begin(), cases.labels().end());
     model.options_ = options;
-    model.mu_ = normalized(intrinsic_strength(model.partition_, model.labels_, options.support));
+    model.mu_ =
+        normalized(intrinsic_strength(model.partition_, model.labels_, options.support, threads));
     model.mistakes_per_epoch_ =
         train(model.partition_, model.labels_, model.mu_, options.training, options.seed);
     model.derive();
@@ -135,6 +139,20 @@ Prediction Model::predict(std::span<const FeatureId> x, const DecisionRule& rule
     return prediction;
 }
 
+std::vector<Prediction> Model::predict_batch(const Csr<FeatureId>& cases, const DecisionRule& rule,
+                                             std::size_t threads) const {
+    std::vector<Prediction> predictions(cases.rows());
+    // One projector per thread: a projector is scratch memory that `project` writes to.
+    std::vector<Projector> projectors(std::min(thread_count(threads), cases.rows()));
+    parallel_for(cases.rows(), projectors.size(), batch_block,
+                 [&](std::size_t first, std::size_t last, std::size_t worker) {
+                     for (std::size_t i = first; i < last; ++i) {
+                         predictions[i] = predict(cases.row(i), rule, projectors[worker]);
+                     }
+                 });
+    return predictions;
+}
+
 Explanation Model::explain(std::span<const FeatureId> x, const DecisionRule& rule,
                            Projector& projector) const {
     Explanation explanation;
@@ -169,29 +187,67 @@ std::vector<Neighbour> Model::nearest_cases(std::span<const FeatureId> x, std::s
                                             Projector& projector) const {
     const Projection projection = projector.project(partition_, x);
     const auto size = static_cast<double>(projection.size);
-    std::vector<double> shared(labels_.size(), 0.0);
+
+    // One pass over the cases of each element the case meets adds up what each training case
+    // shares with it.
+    const std::span<double> shared = projector.per_case(labels_.size());
+    std::size_t visits = 0;
     for (const Overlap& overlap : projection.overlaps) {
         const double weight = static_cast<double>(overlap.count) / size;
-        for (const CaseId c : partition_.cases(overlap.element)) {
+        const std::span<const CaseId> cases = partition_.cases(overlap.element);
+        visits += cases.size();
+        for (const CaseId c : cases) {
             shared[c.index()] += weight;
         }
     }
 
-    std::vector<Neighbour> neighbours;
-    for (std::size_t c = 0; c < shared.size(); ++c) {
-        if (shared[c] > 0.0) {
-            neighbours.push_back(Neighbour{.id = CaseId{static_cast<std::uint32_t>(c)},
-                                           .label = labels_[c],
-                                           .shared = shared[c]});
-        }
-    }
+    // A second pass picks the closest and puts the zeros back. `nearest` is a heap with the
+    // farthest of the cases kept so far in front; once `count` cases are kept, `bar` is what
+    // that one shares, and nothing below it is looked at twice.
     const auto closer = [](const Neighbour& a, const Neighbour& b) {
         return a.shared != b.shared ? a.shared > b.shared : a.id < b.id;
     };
-    const auto kept = static_cast<std::ptrdiff_t>(std::min(count, neighbours.size()));
-    std::ranges::partial_sort(neighbours, neighbours.begin() + kept, closer);
-    neighbours.resize(static_cast<std::size_t>(kept));
-    return neighbours;
+    std::vector<Neighbour> nearest;
+    nearest.reserve(std::min(count, labels_.size()));
+    double bar = count == 0 ? std::numeric_limits<double>::infinity() : 0.0;
+    const auto offer = [&](std::size_t c, double value) {
+        const Neighbour candidate{
+            .id = CaseId{static_cast<std::uint32_t>(c)}, .label = labels_[c], .shared = value};
+        if (nearest.size() < count) {
+            nearest.push_back(candidate);
+            std::ranges::push_heap(nearest, closer);
+        } else if (closer(candidate, nearest.front())) {
+            std::ranges::pop_heap(nearest, closer);
+            nearest.back() = candidate;
+            std::ranges::push_heap(nearest, closer);
+        }
+        if (nearest.size() == count) {
+            bar = nearest.front().shared;
+        }
+    };
+    if (visits < labels_.size()) {
+        // Few cases were touched: walk the same lists again. A case is read where it is first
+        // met, with its whole sum, and is zero on the later visits. The work stays proportional
+        // to the lists, whatever the size of the training set.
+        for (const Overlap& overlap : projection.overlaps) {
+            for (const CaseId c : partition_.cases(overlap.element)) {
+                const double value = std::exchange(shared[c.index()], 0.0);
+                if (value > 0.0 && value >= bar) {
+                    offer(c.index(), value);
+                }
+            }
+        }
+    } else {
+        // The lists are longer than the training set: one look at each training case is less.
+        for (std::size_t c = 0; c < shared.size(); ++c) {
+            const double value = std::exchange(shared[c], 0.0);
+            if (value > 0.0 && value >= bar) {
+                offer(c, value);
+            }
+        }
+    }
+    std::ranges::sort_heap(nearest, closer);
+    return nearest;
 }
 
 } // namespace hcbr
