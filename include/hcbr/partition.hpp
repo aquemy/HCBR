@@ -37,6 +37,15 @@ public:
     /// feature ids are so sparse that the feature map would dwarf the cases themselves.
     [[nodiscard]] static Result<Partition> build(const CaseSet& cases);
 
+    /// Assembles a partition from the two arrays that determine it: the feature map and the
+    /// elements of each case. The other indices are derived, so they cannot disagree with these.
+    ///
+    /// Fails with `Errc::invalid_model` unless the arrays have the shape `build` produces:
+    /// elements numbered 0, 1, 2, ... in the order their smallest feature appears, every case a
+    /// strictly increasing list of existing elements, and every element in at least one case.
+    [[nodiscard]] static Result<Partition> from_parts(std::vector<std::uint32_t> feature_map,
+                                                      Csr<ElementId> case_elements);
+
     /// Number of elements.
     [[nodiscard]] std::size_t size() const noexcept {
         return element_features_.rows();
@@ -106,6 +115,9 @@ public:
     [[nodiscard]] friend bool operator==(const Partition&, const Partition&) = default;
 
 private:
+    /// Fills `element_features_` and `element_cases_` from the other two members.
+    void derive_indices(std::size_t element_count);
+
     std::vector<std::uint32_t> feature_map_;
     Csr<FeatureId> element_features_;
     Csr<ElementId> case_elements_;

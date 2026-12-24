@@ -24,6 +24,8 @@ std::string_view to_string(Errc code) noexcept {
         return "invalid_csr";
     case Errc::invalid_argument:
         return "invalid_argument";
+    case Errc::invalid_model:
+        return "invalid_model";
     }
     std::unreachable();
 }

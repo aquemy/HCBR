@@ -20,6 +20,7 @@ enum class Errc : std::uint8_t {
     size_mismatch,    ///< two inputs that must have the same length do not
     invalid_csr,      ///< offsets and values do not describe a row-compressed array
     invalid_argument, ///< an option is outside its documented range
+    invalid_model,    ///< the parts of a model, or a model file, are malformed or inconsistent
 };
 
 [[nodiscard]] std::string_view to_string(Errc code) noexcept;

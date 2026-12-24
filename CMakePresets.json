@@ -64,6 +64,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "HCBR_BUILD_TESTS": "OFF",
+        "HCBR_BUILD_CLI": "OFF",
         "HCBR_BUILD_FUZZERS": "ON",
         "HCBR_HARDENING": "ON",
         "HCBR_SANITIZE": "address;undefined"

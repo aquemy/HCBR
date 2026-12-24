@@ -2,9 +2,12 @@
 #include <hcbr/types.hpp>
 
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 using Catch::Approx;
@@ -78,4 +81,43 @@ TEST_CASE("counts far beyond 32 bits do not overflow", "[metrics]") {
     CHECK(hcbr::accuracy(m) == Approx(0.8));
     // (16 - 1) / sqrt(5 * 5 * 5 * 5) = 15 / 25
     CHECK(hcbr::matthews(m) == Approx(0.6));
+}
+
+TEST_CASE("the Matthews coefficient is exact at its two ends", "[metrics]") {
+    // Not "close to": a perfect classifier scores 1 and one that is always wrong scores -1, for
+    // counts whose square roots are not exact as well.
+    constexpr std::array<std::size_t, 7> positives{1, 2, 3, 7, 241, 50'859, 99'999'989};
+    constexpr std::array<std::size_t, 6> negatives{1, 2, 5, 458, 194'198, 4'000'000'007};
+    for (const std::size_t positive : positives) {
+        for (const std::size_t negative : negatives) {
+            CAPTURE(positive, negative);
+            CHECK(hcbr::matthews({.true_positive = positive,
+                                  .false_positive = 0,
+                                  .true_negative = negative,
+                                  .false_negative = 0}) == 1.0);
+            CHECK(hcbr::matthews({.true_positive = 0,
+                                  .false_positive = negative,
+                                  .true_negative = 0,
+                                  .false_negative = positive}) == -1.0);
+        }
+    }
+}
+
+TEST_CASE("the Matthews coefficient never leaves [-1, 1]", "[metrics]") {
+    std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+    const auto next = [&state](std::uint64_t bound) {
+        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+        const std::size_t value = (state >> 33U) % bound;
+        return value;
+    };
+    for (int trial = 0; trial < 20'000; ++trial) {
+        const hcbr::ConfusionMatrix m{.true_positive = next(1000),
+                                      .false_positive = next(4),
+                                      .true_negative = next(1000),
+                                      .false_negative = next(4)};
+        const double value = hcbr::matthews(m);
+        CAPTURE(m.true_positive, m.false_positive, m.true_negative, m.false_negative);
+        REQUIRE(value >= -1.0);
+        REQUIRE(value <= 1.0);
+    }
 }

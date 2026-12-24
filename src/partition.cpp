@@ -139,7 +139,6 @@ Result<Partition> Partition::build(const CaseSet& cases) {
     // Renumber by smallest feature: walking the features in increasing order, an element gets the
     // next number the first time one of its features is met.
     std::vector<std::uint32_t> renumbered(element_count, none);
-    std::vector<std::size_t> feature_offsets(element_count + 1, 0);
     partition.feature_map_.assign(created.size(), none);
     std::uint32_t next = 0;
     for (std::size_t f = 0; f < created.size(); ++f) {
@@ -151,25 +150,8 @@ Result<Partition> Partition::build(const CaseSet& cases) {
             e = next++;
         }
         partition.feature_map_[f] = e;
-        ++feature_offsets[e + 1];
     }
     assert(next == element_count);
-
-    // Element -> features, by counting sort. Features are visited in increasing order, so each
-    // row comes out sorted.
-    for (std::size_t e = 0; e < element_count; ++e) {
-        feature_offsets[e + 1] += feature_offsets[e];
-    }
-    std::vector<FeatureId> element_features(feature_offsets.back());
-    std::vector<std::size_t> slot(feature_offsets.begin(), feature_offsets.end() - 1);
-    for (std::size_t f = 0; f < partition.feature_map_.size(); ++f) {
-        const std::uint32_t e = partition.feature_map_[f];
-        if (e != none) {
-            element_features[slot[e]++] = FeatureId{static_cast<std::uint32_t>(f)};
-        }
-    }
-    partition.element_features_ = Csr<FeatureId>::from_parts_unchecked(std::move(feature_offsets),
-                                                                       std::move(element_features));
 
     // Case -> elements. A case contains each of its elements entirely, in particular the element's
     // smallest feature, so walking the case's features in increasing order meets its elements in
@@ -190,7 +172,81 @@ Result<Partition> Partition::build(const CaseSet& cases) {
         partition.case_elements_.push_row(elements);
     }
 
-    partition.element_cases_ = transpose<CaseId>(partition.case_elements_, element_count);
+    partition.derive_indices(element_count);
+    return partition;
+}
+
+void Partition::derive_indices(std::size_t element_count) {
+    // Element -> features, by counting sort. Features are visited in increasing order, so each
+    // row comes out sorted.
+    std::vector<std::size_t> offsets(element_count + 1, 0);
+    for (const std::uint32_t e : feature_map_) {
+        if (e != none) {
+            ++offsets[e + 1];
+        }
+    }
+    for (std::size_t e = 0; e < element_count; ++e) {
+        offsets[e + 1] += offsets[e];
+    }
+    std::vector<FeatureId> features(offsets.back());
+    std::vector<std::size_t> slot(offsets.begin(), offsets.end() - 1);
+    for (std::size_t f = 0; f < feature_map_.size(); ++f) {
+        const std::uint32_t e = feature_map_[f];
+        if (e != none) {
+            features[slot[e]++] = FeatureId{static_cast<std::uint32_t>(f)};
+        }
+    }
+    element_features_ =
+        Csr<FeatureId>::from_parts_unchecked(std::move(offsets), std::move(features));
+    element_cases_ = transpose<CaseId>(case_elements_, element_count);
+}
+
+Result<Partition> Partition::from_parts(std::vector<std::uint32_t> feature_map,
+                                        Csr<ElementId> case_elements) {
+    if (case_elements.rows() >= none || feature_map.size() > none) {
+        return fail(Errc::invalid_model, "the partition does not fit 32-bit indices");
+    }
+    // Elements must be numbered in the order their smallest feature appears.
+    std::uint32_t element_count = 0;
+    for (std::size_t f = 0; f < feature_map.size(); ++f) {
+        const std::uint32_t e = feature_map[f];
+        if (e == none) {
+            continue;
+        }
+        if (e > element_count) {
+            return fail(Errc::invalid_model, "feature " + std::to_string(f) +
+                                                 " is mapped to element " + std::to_string(e) +
+                                                 " before element " +
+                                                 std::to_string(element_count) + " has appeared");
+        }
+        if (e == element_count) {
+            ++element_count;
+        }
+    }
+    for (std::size_t c = 0; c < case_elements.rows(); ++c) {
+        const auto elements = case_elements.row(c);
+        for (std::size_t i = 0; i < elements.size(); ++i) {
+            if (elements[i].value() >= element_count) {
+                return fail(Errc::invalid_model, "case " + std::to_string(c) +
+                                                     " refers to an element that does not exist");
+            }
+            if (i > 0 && elements[i - 1] >= elements[i]) {
+                return fail(Errc::invalid_model, "the elements of case " + std::to_string(c) +
+                                                     " are not strictly increasing");
+            }
+        }
+    }
+
+    Partition partition;
+    partition.feature_map_ = std::move(feature_map);
+    partition.case_elements_ = std::move(case_elements);
+    partition.derive_indices(element_count);
+    for (std::size_t e = 0; e < element_count; ++e) {
+        if (partition.element_cases_.row(e).empty()) {
+            return fail(Errc::invalid_model,
+                        "element " + std::to_string(e) + " belongs to no case");
+        }
+    }
     return partition;
 }
 

@@ -9,11 +9,16 @@
 #include <hcbr/trainer.hpp>
 #include <hcbr/types.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace hcbr {
 
@@ -43,13 +48,59 @@ Result<Model> Model::fit(const CaseSet& cases, const FitOptions& options) {
     Model model;
     model.partition_ = std::move(*partition);
     model.labels_.assign(cases.labels().begin(), cases.labels().end());
-    model.prevalence_ =
-        static_cast<double>(cases.count(Label::positive)) / static_cast<double>(cases.size());
     model.options_ = options;
     model.mu_ = normalized(intrinsic_strength(model.partition_, model.labels_, options.support));
     model.mistakes_per_epoch_ =
         train(model.partition_, model.labels_, model.mu_, options.training, options.seed);
+    model.derive();
     return model;
+}
+
+Result<Model> Model::from_parts(Partition partition, PerClass mu, std::vector<Label> labels,
+                                const FitOptions& options,
+                                std::vector<std::size_t> mistakes_per_epoch) {
+    if (labels.empty()) {
+        return fail(Errc::invalid_model, "a model has at least one training case");
+    }
+    if (labels.size() != partition.case_count()) {
+        return fail(Errc::invalid_model, std::to_string(labels.size()) + " labels for " +
+                                             std::to_string(partition.case_count()) + " cases");
+    }
+    if (std::ranges::any_of(labels, [](Label l) { return index(l) >= label_count; })) {
+        return fail(Errc::invalid_model, "a label is not one of the two classes");
+    }
+    for (const auto& values : mu) {
+        if (values.size() != partition.size()) {
+            return fail(Errc::invalid_model, std::to_string(values.size()) + " strengths for " +
+                                                 std::to_string(partition.size()) + " elements");
+        }
+        if (!std::ranges::all_of(values, [](double v) { return std::isfinite(v); })) {
+            return fail(Errc::invalid_model, "a strength is not a finite number");
+        }
+    }
+
+    Model model;
+    model.partition_ = std::move(partition);
+    model.mu_ = std::move(mu);
+    model.labels_ = std::move(labels);
+    model.options_ = options;
+    model.mistakes_per_epoch_ = std::move(mistakes_per_epoch);
+    model.derive();
+    return model;
+}
+
+void Model::derive() {
+    const auto positive = std::ranges::count(labels_, Label::positive);
+    prevalence_ = static_cast<double>(positive) / static_cast<double>(labels_.size());
+    for (auto& counts : class_counts_) {
+        counts.assign(partition_.size(), 0);
+    }
+    for (std::size_t c = 0; c < labels_.size(); ++c) {
+        auto& counts = class_counts_[index(labels_[c])];
+        for (const ElementId e : partition_.elements(CaseId{static_cast<std::uint32_t>(c)})) {
+            ++counts[e.index()];
+        }
+    }
 }
 
 Support Model::support(std::span<const FeatureId> x, Projector& projector) const {
@@ -82,6 +133,65 @@ Prediction Model::predict(std::span<const FeatureId> x, const DecisionRule& rule
     prediction.label = decision.label;
     prediction.basis = decision.basis;
     return prediction;
+}
+
+Explanation Model::explain(std::span<const FeatureId> x, const DecisionRule& rule,
+                           Projector& projector) const {
+    Explanation explanation;
+    explanation.prediction = predict(x, rule, projector);
+
+    // `predict` has just projected `x`; projecting again keeps this function independent of that,
+    // at the cost of a second linear pass over the case.
+    const Projection projection = projector.project(partition_, x);
+    const auto size = static_cast<double>(projection.size);
+    explanation.contributions.reserve(projection.overlaps.size());
+    for (const Overlap& overlap : projection.overlaps) {
+        const std::size_t e = overlap.element.index();
+        Contribution contribution;
+        contribution.element = overlap.element;
+        contribution.shared = overlap.count;
+        contribution.weight = static_cast<double>(overlap.count) / size;
+        for (std::size_t l = 0; l < label_count; ++l) {
+            contribution.mu[l] = mu_[l][e];
+            contribution.cases[l] = class_counts_[l][e];
+        }
+        contribution.value =
+            contribution.weight * (mu_[index(Label::positive)][e] - mu_[index(Label::negative)][e]);
+        explanation.contributions.push_back(contribution);
+    }
+    // Stable, so that elements of equal weight keep the order the case meets them in.
+    std::ranges::stable_sort(explanation.contributions, std::ranges::greater{},
+                             [](const Contribution& c) { return std::abs(c.value); });
+    return explanation;
+}
+
+std::vector<Neighbour> Model::nearest_cases(std::span<const FeatureId> x, std::size_t count,
+                                            Projector& projector) const {
+    const Projection projection = projector.project(partition_, x);
+    const auto size = static_cast<double>(projection.size);
+    std::vector<double> shared(labels_.size(), 0.0);
+    for (const Overlap& overlap : projection.overlaps) {
+        const double weight = static_cast<double>(overlap.count) / size;
+        for (const CaseId c : partition_.cases(overlap.element)) {
+            shared[c.index()] += weight;
+        }
+    }
+
+    std::vector<Neighbour> neighbours;
+    for (std::size_t c = 0; c < shared.size(); ++c) {
+        if (shared[c] > 0.0) {
+            neighbours.push_back(Neighbour{.id = CaseId{static_cast<std::uint32_t>(c)},
+                                           .label = labels_[c],
+                                           .shared = shared[c]});
+        }
+    }
+    const auto closer = [](const Neighbour& a, const Neighbour& b) {
+        return a.shared != b.shared ? a.shared > b.shared : a.id < b.id;
+    };
+    const auto kept = static_cast<std::ptrdiff_t>(std::min(count, neighbours.size()));
+    std::ranges::partial_sort(neighbours, neighbours.begin() + kept, closer);
+    neighbours.resize(static_cast<std::size_t>(kept));
+    return neighbours;
 }
 
 } // namespace hcbr

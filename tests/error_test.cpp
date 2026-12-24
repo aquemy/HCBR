@@ -29,4 +29,5 @@ TEST_CASE("every error code has a distinct name", "[error]") {
     CHECK(hcbr::to_string(Errc::size_mismatch) == "size_mismatch");
     CHECK(hcbr::to_string(Errc::invalid_csr) == "invalid_csr");
     CHECK(hcbr::to_string(Errc::invalid_argument) == "invalid_argument");
+    CHECK(hcbr::to_string(Errc::invalid_model) == "invalid_model");
 }

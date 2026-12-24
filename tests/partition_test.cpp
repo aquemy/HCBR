@@ -1,3 +1,4 @@
+#include <hcbr/csr.hpp>
 #include <hcbr/error.hpp>
 #include <hcbr/partition.hpp>
 #include <hcbr/types.hpp>
@@ -296,4 +297,68 @@ TEST_CASE("large ids are fine when the data is large too", "[partition]") {
     const RawCases cases{{5, 999'999}, {999'999}};
     const auto partition = build(cases);
     CHECK(blocks_of(partition) == Blocks{{5}, {999'999}});
+}
+
+TEST_CASE("a partition is assembled back from the two arrays that determine it", "[partition]") {
+    std::mt19937_64 rng{0xA0761D6478BD642FULL};
+    for (int trial = 0; trial < 500; ++trial) {
+        RawCases cases(1 + (rng() % 10));
+        for (auto& features : cases) {
+            for (std::uint32_t f = 0; f < 24; ++f) {
+                if (rng() % 3 == 0) {
+                    features.push_back(f);
+                }
+            }
+        }
+        const auto built = Partition::build(case_set(cases));
+        REQUIRE(built.has_value());
+        const auto map = built->feature_map();
+        const auto assembled =
+            Partition::from_parts({map.begin(), map.end()}, built->case_elements());
+        CAPTURE(trial, cases);
+        REQUIRE(assembled.has_value());
+        REQUIRE(*assembled == *built);
+    }
+}
+
+TEST_CASE("arrays that do not describe a partition are refused", "[partition]") {
+    using Elements = hcbr::Csr<ElementId>;
+    const auto none = Partition::no_element;
+    const auto rows = [](std::vector<std::size_t> offsets,
+                         const std::vector<std::uint32_t>& values) {
+        std::vector<ElementId> elements;
+        elements.reserve(values.size());
+        for (const auto value : values) {
+            elements.emplace_back(value);
+        }
+        auto csr = Elements::from_parts(std::move(offsets), std::move(elements));
+        REQUIRE(csr.has_value());
+        return std::move(*csr);
+    };
+    const auto refused = [](const hcbr::Result<Partition>& result) {
+        return !result.has_value() && result.error().code == Errc::invalid_model &&
+               !result.error().message.empty();
+    };
+
+    // Two cases, {0, 1} and {1, 2}: elements {0}, {1}, {2}.
+    REQUIRE(Partition::from_parts({0, 1, 2}, rows({0, 2, 4}, {0, 1, 1, 2})).has_value());
+    // A feature in no case is fine.
+    REQUIRE(Partition::from_parts({0, none, 1}, rows({0, 1, 2}, {0, 1})).has_value());
+    // No case and no feature: the empty partition.
+    REQUIRE(Partition::from_parts({}, rows({0}, {})).has_value());
+
+    SECTION("elements not numbered in the order they appear") {
+        CHECK(refused(Partition::from_parts({1, 0, 2}, rows({0, 2, 4}, {0, 1, 1, 2}))));
+        CHECK(refused(Partition::from_parts({0, 2, 1}, rows({0, 2, 4}, {0, 1, 1, 2}))));
+    }
+    SECTION("a case that names an element that does not exist") {
+        CHECK(refused(Partition::from_parts({0, 1, 2}, rows({0, 2, 4}, {0, 1, 1, 3}))));
+    }
+    SECTION("the elements of a case out of order, or repeated") {
+        CHECK(refused(Partition::from_parts({0, 1, 2}, rows({0, 2, 4}, {1, 0, 1, 2}))));
+        CHECK(refused(Partition::from_parts({0, 1, 2}, rows({0, 2, 4}, {0, 0, 1, 2}))));
+    }
+    SECTION("an element that no case contains") {
+        CHECK(refused(Partition::from_parts({0, 1, 2}, rows({0, 2}, {0, 1}))));
+    }
 }

@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
+# Name a library once on a link line even when two dependencies bring it in (CMake 3.29+); Apple's
+# linker warns otherwise.
+if(POLICY CMP0156)
+  cmake_policy(SET CMP0156 NEW)
+endif()
+
 project(
   hcbr
   VERSION 0.2.0
@@ -11,6 +17,7 @@ project(
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(HCBR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(HCBR_BUILD_CLI "Build the hcbr command" ${PROJECT_IS_TOP_LEVEL})
 option(HCBR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(HCBR_HARDENING "Enable the standard library's bounds and precondition checks" OFF)
 option(HCBR_COVERAGE "Instrument the build for coverage" OFF)
@@ -53,6 +60,7 @@ add_library(
   src/io.cpp
   src/metrics.cpp
   src/model.cpp
+  src/model_io.cpp
   src/partition.cpp
   src/projection.cpp
   src/strength.cpp
@@ -69,6 +77,10 @@ target_include_directories(
 )
 hcbr_set_warnings(hcbr)
 hcbr_set_strict_floating_point(hcbr)
+
+if(HCBR_BUILD_CLI)
+  add_subdirectory(apps)
+endif()
 
 if(HCBR_BUILD_TESTS)
   enable_testing()
