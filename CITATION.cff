@@ -1,0 +1,56 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the article below."
+title: "HCBR: Hypergraph Case-Based Reasoning"
+abstract: >-
+  A binary classifier for unstructured feature spaces: cases are sets of features, their
+  intersections partition the features into elements, and the support for a class is a weighted
+  sum of the strengths of the elements a case meets. C++ library, command and Python package
+  with a scikit-learn estimator.
+type: software
+authors:
+  - family-names: Quemy
+    given-names: Alexandre
+repository-code: "https://github.com/aquemy/HCBR"
+license: MIT
+version: 0.2.0
+keywords:
+  - classification
+  - case-based reasoning
+  - hypergraph
+  - explainability
+preferred-citation:
+  type: article
+  title: "Binary classification in unstructured space with hypergraph case-based reasoning"
+  authors:
+    - family-names: Quemy
+      given-names: Alexandre
+  journal: "Information Systems"
+  volume: 85
+  start: 92
+  end: 113
+  year: 2019
+  month: 11
+  publisher:
+    name: "Elsevier"
+  issn: "0306-4379"
+  doi: "10.1016/j.is.2019.03.005"
+references:
+  - type: conference-paper
+    title: "Binary Classification With Hypergraph Case-Based Reasoning"
+    authors:
+      - family-names: Quemy
+        given-names: Alexandre
+    collection-title: >-
+      Proceedings of the 20th International Workshop on Design, Optimization, Languages and
+      Analytical Processing of Big Data (DOLAP 2018)
+    collection-type: proceedings
+    conference:
+      name: "DOLAP 2018"
+      city: Vienna
+      country: AT
+      date-start: "2018-03-26"
+      date-end: "2018-03-29"
+    volume-title: "CEUR Workshop Proceedings"
+    volume: 2062
+    year: 2018
+    url: "https://ceur-ws.org/Vol-2062/paper06.pdf"

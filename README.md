@@ -151,6 +151,18 @@ is wrong.
 A model file is self-contained and the same on every platform; fitting the same cases with the
 same options always writes the same bytes. Its layout is documented in `include/hcbr/model_io.hpp`.
 
+## Where the defaults come from
+
+`HCBRClassifier` sums an element's strength over every case that contains it
+(`support_policy="all_cases"`) and trains for one pass (`epochs=1`). Both defaults were picked by
+a study whose rule was fixed before it was run: repeated stratified 10-fold cross-validation on
+seven public datasets, eight settings, 44,800 fits. In short: neither support policy is preferred
+to the other, one pass of training helps on all seven datasets, more passes help on some and
+hurt on others, and the order of the training cases matters as much as either setting.
+
+The protocol, the raw counts, the report and what the results do and do not allow one to say are
+in [`experiments/support_policy`](experiments/support_policy/README.md).
+
 ## Data
 
 The repository holds no dataset. `data/manifest.toml` lists seven public ones (adult, breast,
@@ -206,6 +218,8 @@ builds one fuzz target per function that reads untrusted bytes; seeds are in `fu
 
 # Publications
 
-- **Binary Classification With Hypergraph Case-Based Reasoning**, DOLAP 2018, Alexandre Quemy [[pdf]](http://ceur-ws.org/Vol-2062/paper06.pdf)
-- **Binary Classification In Unstructured Space With Hypergraph Case-Based Reasoning**, submitted to Information Systems, Alexandre Quemy
+To cite this work, see [CITATION.cff](CITATION.cff).
+
+- **Binary classification in unstructured space with hypergraph case-based reasoning**, Alexandre Quemy, Information Systems 85, 92-113, 2019. [doi:10.1016/j.is.2019.03.005](https://doi.org/10.1016/j.is.2019.03.005)
+- **Binary Classification With Hypergraph Case-Based Reasoning**, Alexandre Quemy, DOLAP 2018, CEUR Workshop Proceedings 2062. [[pdf]](https://ceur-ws.org/Vol-2062/paper06.pdf)
 - **Predicting Justice decisions with Hypergraph Case-Based Reasoning**, To appear, Alexandre Quemy

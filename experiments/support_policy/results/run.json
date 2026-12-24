@@ -1,0 +1,83 @@
+{
+  "scale": "full",
+  "commit": "d0dd61975811390498d2d70a8c6c333c255e01ad",
+  "uncommitted_changes": false,
+  "hcbr": "0.2.0",
+  "extension_sha256": "44d984dde0355083bec83e092c4c9c941260d76786588feb6611a5666a6e675f",
+  "python": "3.12.9",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "scikit_learn": "1.10.0",
+  "machine": "macOS-15.7.1-arm64-arm-64bit",
+  "seconds": 536.8,
+  "datasets": {
+    "adult": "77201254af5a843d794436b75fc64d42611b28a3f7acb234ea61af44f036436f",
+    "breast": "81add727690ddfdfffe60d06dfc915848ce8639c3cafc37b5b44604d334c444c",
+    "heart": "9e1cd7fedd972cca9e37e7234c3f71b7b5dc9e905136252c284e355ee9f8e76f",
+    "mushrooms": "b0d855abdc099142ea4fadb3b8c6cea523ce290e12591be1704e5c85d8a4160a",
+    "phishing": "0b0ca40e17bc95e909bfa587c408bf69904571ace01dea26e34cafc464f2da93",
+    "skin": "d3adb750260b2f96d55de8bb272a45a17242c1803cc45486c4bb825cab309e52",
+    "splice": "4ac8c916aa0feb37f1a904db9c32e82e42b7fc7821bf7f1281f2702c5f8653c1"
+  },
+  "policies": [
+    "all_cases",
+    "same_class"
+  ],
+  "epochs": [
+    0,
+    1,
+    5,
+    20
+  ],
+  "orders": [
+    "random",
+    "file"
+  ],
+  "n_splits": 10,
+  "seeds": {
+    "noise": [
+      1000,
+      1001,
+      1002,
+      1003,
+      1004,
+      1005,
+      1006,
+      1007,
+      1008,
+      1009,
+      1010,
+      1011,
+      1012,
+      1013,
+      1014,
+      1015,
+      1016,
+      1017,
+      1018,
+      1019
+    ],
+    "decision": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ]
+  }
+}

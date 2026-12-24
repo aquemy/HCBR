@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of a pull request. On master every commit is a group of its own:
+# a group holds one running and one waiting run at most, so a shared group would drop the run of
+# a commit that is still waiting for a runner when the next one is merged.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 env:
@@ -127,8 +130,8 @@ jobs:
           -C cmake.define.HCBR_WARNINGS_AS_ERRORS=ON
       - name: Format and lint
         run: |
-          uv run --no-sync ruff format --check python tools
-          uv run --no-sync ruff check python tools
+          uv run --no-sync ruff format --check python tools experiments
+          uv run --no-sync ruff check python tools experiments
       - name: Type check
         run: uv run --no-sync mypy
       - name: Test

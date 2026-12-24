@@ -48,13 +48,18 @@ class HCBRClassifier(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
     ----------
     support_policy : {"all_cases", "same_class"}, default="all_cases"
         The cases an element's strength toward a class is summed over: every case that
-        contains the element, or only those of that class.
+        contains the element, or only those of that class. On the seven datasets of
+        ``experiments/support_policy`` neither is preferred to the other.
     epochs : int, default=1
         Passes over the training set. In a pass, each case the current strengths misclassify
         moves strength between the classes of its elements. Training stops early after a pass
-        without a mistake.
+        without a mistake. More passes are not always better: the best number depends on the
+        data, and on some datasets a second pass already lowers the score on held-out cases.
     order : {"given", "shuffled"}, default="given"
-        The order in which a pass visits the cases. The result depends on it.
+        The order in which a pass visits the cases. The result depends on it, sometimes more
+        than on the two settings above: when the cases come grouped (many of one class, then
+        many of the other), a pass in the order given can do worse than no training. Shuffle
+        such data first, or set ``"shuffled"``.
     encoding : {"auto", "values", "pattern"}, default="auto"
         How a row becomes a set of features. ``"pattern"``: the features of a row are its
         columns with a non-zero value. ``"values"``: one feature per (column, value), learned
