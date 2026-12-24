@@ -236,6 +236,17 @@ rule, one in the runner. Again no run with the seeds of this protocol had been m
 
 What had been seen in addition: the reviewer ran folds with seeds 5000 and 5001 on the datasets
 to check that the two orders are what their names say, and reported no comparison of arms from
-them. The rule of item 1 was proposed by the reviewer, who had read the part of the `--quick`
-output described above (all of heart and 400 cases of each other dataset, in the order of the
-file); the author, who chose it over the alternative the reviewer also offered, had not.
+them. Taking an arm that no other arm is preferred to was proposed by the reviewer, who had read
+the part of the `--quick` output described above (all of heart and 400 cases of each other
+dataset, in the order of the file); the author, who chose it over the alternative the reviewer
+also offered, had not. The order in which such arms are taken, the policy before the number of
+epochs, is the author's.
+
+### Third review of the code
+
+The reviewer declared this version ready to run and asked for no change to the rule or to the
+code. The reviewer repeated one check on folds drawn with seed 5000 and reported no comparison of
+arms from it. Two consequences of the order were pointed out, and are accepted as what the order
+means: the defaults are an arm that nothing is preferred to, which is not the same as an arm
+preferred to the provisional defaults; and an `all_cases` arm that is not dominated is chosen
+even when a `same_class` arm with fewer epochs has a higher mean.
