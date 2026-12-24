@@ -1,7 +1,7 @@
 # hcbr_enable_instrumentation()
 #
-# Applies HCBR_SANITIZE, HCBR_HARDENING and HCBR_COVERAGE to every target declared after the call,
-# fetched dependencies included. A sanitizer has to see both sides of every container it checks, and
+# Applies HCBR_SANITIZE, HCBR_HARDENING, HCBR_COVERAGE and HCBR_BUILD_FUZZERS to every target
+# declared after the call, fetched dependencies included. A sanitizer has to see both sides of every container it checks, and
 # a hardened standard library must be the same one in every translation unit.
 function(hcbr_enable_instrumentation)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -27,6 +27,15 @@ function(hcbr_enable_instrumentation)
     # behaviour prints a line and the test still passes.
     add_compile_options(-fsanitize=${joined} -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_link_options(-fsanitize=${joined})
+  endif()
+
+  if(HCBR_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      message(FATAL_ERROR "HCBR_BUILD_FUZZERS needs Clang (libFuzzer)")
+    endif()
+    # Coverage feedback for libFuzzer in every translation unit; the fuzz targets themselves add
+    # the driver with -fsanitize=fuzzer.
+    add_compile_options(-fsanitize=fuzzer-no-link)
   endif()
 
   if(HCBR_HARDENING)

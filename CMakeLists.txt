@@ -14,6 +14,7 @@ option(HCBR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 option(HCBR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(HCBR_HARDENING "Enable the standard library's bounds and precondition checks" OFF)
 option(HCBR_COVERAGE "Instrument the build for coverage" OFF)
+option(HCBR_BUILD_FUZZERS "Build the libFuzzer targets (Clang only)" OFF)
 set(HCBR_SANITIZE "" CACHE STRING "Sanitizers to enable, as a list: address;undefined or thread")
 set(HCBR_CLANG_TIDY "" CACHE STRING "clang-tidy command line to run on our targets (empty: off)")
 
@@ -44,7 +45,7 @@ configure_file(
   @ONLY
 )
 
-add_library(hcbr src/version.cpp)
+add_library(hcbr src/dataset.cpp src/error.cpp src/io.cpp src/version.cpp)
 add_library(hcbr::hcbr ALIAS hcbr)
 target_compile_features(hcbr PUBLIC cxx_std_23)
 target_include_directories(
@@ -58,4 +59,8 @@ hcbr_set_warnings(hcbr)
 if(HCBR_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(HCBR_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
 endif()
