@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import lzma
 import math
 import subprocess
 import sys
@@ -781,9 +782,10 @@ def test_the_report_states_the_decision_and_marks_what_is_not_a_result() -> None
     assert "1 epochs" not in text
     assert "not a result" not in text
     # 28 pairs; the defaults against the 7 other arms, the policies at the 4 levels, two tables
-    # of the arms and two for the order of the file: one line per dataset in each.
+    # of the arms and three for the order of the file: one line per dataset in each.
     assert text.count("\n| all_cases, ") + text.count("\n| same_class, ") == 28
-    assert text.count("| adult |") == 7 + 4 + 2 + 2
+    assert text.count("| adult |") == 7 + 4 + 2 + 3
+    assert "Deviations from the protocol: none." in text
 
     def cell(heading: str, row: str, column: int) -> str:
         section = text[text.index(heading) :]
@@ -802,6 +804,37 @@ def test_the_report_states_the_decision_and_marks_what_is_not_a_result() -> None
     assert cell("### MCC of each arm, order of the file", "heart", 1).startswith(
         f"{(analyze.mcc(90, 0, 10, 100) + analyze.mcc(91, 0, 9, 100)) / 2:.4f} ("
     )
+    assert cell("### Accuracy of each arm, order of the file", "heart", 1).startswith("0.9525 (")
+    assert cell("### Accuracy of each arm, order of the file", "heart", 6).startswith("0.7525 (")
+    # Standard deviations use n - 1: half of the 20 repetitions find one more positive.
+    values = np.array([analyze.mcc(60 + s % 2, 0, 40 - s % 2, 100) for s in range(20)])
+    assert cell("## MCC of each arm", "heart", 1) == (
+        f"{values.mean():.4f} ({values.std(ddof=1):.4f})"
+    )
+    assert f"({values.std(ddof=0):.4f})" != f"({values.std(ddof=1):.4f})"
+    # The line of means is the mean of the lines above it, decision set.
+    assert cell("## MCC of each arm", "**mean**", 1) == f"{values.mean():.4f}"
+    assert (
+        cell("## MCC of each arm", "**mean**", 6)
+        == f"{high + (analyze.mcc(91, 0, 9, 100) - high) / 2:.4f}"
+    )
+    # The table of the pairs: which side the counts and the sign belong to.
+    pair = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("| all_cases, 1 epoch | same_class, 1 epoch |")
+    )
+    gap = values.mean() - (high + (analyze.mcc(91, 0, 9, 100) - high) / 2)
+    assert [c.strip() for c in pair.split("|")[3:7]] == [
+        "0",
+        "7",
+        f"{gap:+.4f}",
+        "same_class, 1 epoch",
+    ]
+    assert gap < -0.2
+    # z keeps its sign, and is infinite where the noise set shows no spread at all.
+    assert cell("### 1 epoch\n", "heart", 3) == "-inf"
+    assert cell("## The two policies at the same level\n\n### 0 epochs", "heart", 3) == "+0.0"
     # Signs: file minus random is positive for all_cases untrained (0.90 against 0.60)...
     assert cell("### MCC in the order of the file minus", "heart", 1).startswith("+0.2")
     assert cell("### MCC in the order of the file minus", "heart", 6).startswith("-0.3")
@@ -836,6 +869,13 @@ def test_the_analysis_command_on_a_complete_run(
     assert '**Defaults: `support_policy="same_class"`, `epochs=1`.**' in text
     assert f"from `{tmp_path.name}/folds.csv`" in text
     assert "not a result" not in text
+
+    # The lines may be kept compressed; the report is the same but for the name of the file.
+    (tmp_path / "folds.csv.xz").write_bytes(lzma.compress((tmp_path / "folds.csv").read_bytes()))
+    (tmp_path / "folds.csv").unlink()
+    assert analyze.main(arguments) == 0
+    assert output.read_text() == text.replace("/folds.csv`", "/folds.csv.xz`")
+    (tmp_path / "folds.csv.xz").unlink()
 
     output.unlink()
     for changed in (True, None):

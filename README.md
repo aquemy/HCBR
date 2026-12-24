@@ -151,6 +151,18 @@ is wrong.
 A model file is self-contained and the same on every platform; fitting the same cases with the
 same options always writes the same bytes. Its layout is documented in `include/hcbr/model_io.hpp`.
 
+## Where the defaults come from
+
+`HCBRClassifier` sums an element's strength over every case that contains it
+(`support_policy="all_cases"`) and trains for one pass (`epochs=1`). Both defaults were picked by
+a study whose rule was fixed before it was run: repeated stratified 10-fold cross-validation on
+seven public datasets, eight settings, 44,800 fits. In short: neither support policy is preferred
+to the other, one pass of training helps on all seven datasets, more passes help on some and
+hurt on others, and the order of the training cases matters as much as either setting.
+
+The protocol, the raw counts, the report and what the results do and do not allow one to say are
+in [`experiments/support_policy`](experiments/support_policy/README.md).
+
 ## Data
 
 The repository holds no dataset. `data/manifest.toml` lists seven public ones (adult, breast,

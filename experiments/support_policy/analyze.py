@@ -1,8 +1,8 @@
 """Turn the lines of ``run.py`` into the verdict of PROTOCOL.md.
 
-    python experiments/support_policy/analyze.py          # results/folds.csv -> RESULTS.md
+    python experiments/support_policy/analyze.py          # results/folds.csv.xz -> RESULTS.md
 
-Every number of the report and both decisions are computed here from the rule of the protocol;
+Every number of the report and the decision are computed here from the rule of the protocol;
 nothing in the report is written by hand. A run that is not the complete run of the protocol is
 refused, unless ``--allow-incomplete``, which marks the report as not being a result and puts it
 next to the lines it was made from.
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import lzma
 import math
 import sys
 import tomllib
@@ -37,6 +38,8 @@ Z_RESOLVED = 3.0
 SMALLEST_USEFUL = 0.01
 #: One arm is preferred when it wins on at least this many more datasets than the other.
 WINS_MARGIN = 3
+#: What the run or this analysis did otherwise than the protocol says, each with its reason.
+DEVIATIONS: tuple[str, ...] = ()
 
 Arm = tuple[str, int]
 #: The arms, in the order that says which is chosen at equal merit.
@@ -69,9 +72,16 @@ def manifest_cases() -> dict[str, int]:
     return {name: int(datasets[name]["cases"]) for name in DATASETS}
 
 
+def folds_file(results: Path) -> Path:
+    """Return the file of lines in a directory of results: as ``run.py`` wrote it, or compressed."""
+    plain = results / "folds.csv"
+    return plain if plain.exists() else results / "folds.csv.xz"
+
+
 def read_folds(path: Path) -> list[dict[str, Any]]:
-    """Read the lines ``run.py`` wrote, with numbers as numbers."""
-    with path.open(newline="", encoding="utf-8") as stream:
+    """Read the lines ``run.py`` wrote, with numbers as numbers; ``.xz`` files are decompressed."""
+    opener: Any = lzma.open if path.suffix == ".xz" else open
+    with opener(path, "rt", newline="", encoding="utf-8") as stream:
         lines: list[dict[str, Any]] = list(csv.DictReader(stream))
     for line in lines:
         for key in ("seed", "fold", "epochs", "n_train", "n_test", "tp", "fp", "fn", "tn"):
@@ -350,9 +360,9 @@ def report(
         "",
         f"Run: commit `{run.get('commit', 'unknown')}`"
         f"{' with uncommitted changes' if run.get('uncommitted_changes') else ''}, hcbr "
-        f"{run.get('hcbr')} (extension SHA-256 `{str(run.get('extension_sha256'))[:16]}`), "
-        f"Python {run.get('python')}, NumPy {run.get('numpy')}, scikit-learn "
-        f"{run.get('scikit_learn')}, {run.get('machine')}; {run.get('seconds')} s. "
+        f"{run.get('hcbr')} (extension SHA-256 `{run.get('extension_sha256')}`), "
+        f"Python {run.get('python')}, NumPy {run.get('numpy')}, SciPy {run.get('scipy')}, "
+        f"scikit-learn {run.get('scikit_learn')}, {run.get('machine')}; {run.get('seconds')} s. "
         f"{repetitions_per_set} repetitions per set.",
         "",
         "Unless a heading says otherwise, the training cases of a fold are in a random order,",
@@ -367,6 +377,8 @@ def report(
         "",
         "The MCC of these defaults is not an estimate of performance on new data: the defaults",
         "were chosen on these folds.",
+        "",
+        "Deviations from the protocol: " + ("; ".join(DEVIATIONS) if DEVIATIONS else "none") + ".",
         "",
         "## Every pair of arms",
         "",
@@ -402,7 +414,7 @@ def report(
             "",
             *_arm_table(values),
         ]
-    file_scores = by_order["file"][0]
+    file_scores, file_accuracies = by_order["file"]
     out += [
         "## Training cases in the order of the file, for the record",
         "",
@@ -413,6 +425,9 @@ def report(
         "### MCC of each arm, order of the file",
         "",
         *_arm_table(file_scores),
+        "### Accuracy of each arm, order of the file",
+        "",
+        *_arm_table(file_accuracies),
         "### MCC in the order of the file minus MCC in random orders",
         "",
         "Mean over the repetitions of the decision set.",
@@ -446,7 +461,8 @@ def main(arguments: list[str] | None = None) -> int:
     )
     options = parser.parse_args(arguments)
     try:
-        lines = read_folds(options.results / "folds.csv")
+        source = folds_file(options.results)
+        lines = read_folds(source)
         run = json.loads((options.results / "run.json").read_text(encoding="utf-8"))
         complete = run.get("scale") == "full" and all(line["scale"] == "full" for line in lines)
         if not complete and not options.allow_incomplete:
@@ -460,8 +476,8 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"analyze: {error}", file=sys.stderr)
         return 1
     output = options.output or (HERE / "RESULTS.md" if complete else options.results / "RESULTS.md")
-    text = report(by_order, run, complete=complete, source=f"{options.results.name}/folds.csv")
-    output.write_text(text + "\n", encoding="utf-8")
+    text = report(by_order, run, complete=complete, source=f"{options.results.name}/{source.name}")
+    output.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
     print(f"report -> {output}")
     return 0
 
