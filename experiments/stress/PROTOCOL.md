@@ -388,3 +388,86 @@ score on a dataset of the benchmark.
 
 No prediction is changed. From what the two reviewers reported, S2 and S4 look unlikely to hold;
 they stay as written.
+
+### 3. After the third review of the code, before any run (2026-12-24)
+
+A third reviewer, who had seen neither earlier round, read commit `525262d` and said "ready to
+run", with no blocking finding. This amendment records what that review found and what was
+changed after it. The changes were then given back to the same reviewer. Nothing had been run
+with the seeds of this protocol.
+
+**A rule for a misplaced cut, fixed before the run.** The review ran the four arms with a cut
+on made-up tables of its own and found:
+
+- `nb_cut` on a table like kddcup09_appetency (1.8 % of class 1, 13,800 features): the cut,
+  chosen where 9 % of the training rows are above it, is crossed by 71 % of the cases to
+  answer. Ten folds do not save it there. On a table like Amazon_employee_access the loss is
+  small (MCC 0.196 against 0.203 with a cut on the right scale).
+- `lr_cut` on about 500 training rows, when the penalty 10,000 is chosen: the scores are then
+  spread over less than the fits differ by, and the arm answered class 1 for every case, on
+  the 2 tables of 24 where that penalty was chosen. blood-transfusion-service-center and
+  diabetes have 499 and 512 training rows.
+- `hcbr_cut` on tables of about 500 rows: cuts off by half a standard deviation of its scores
+  either way, in 3 tables of 6. This is against HCBR.
+- `gbt_cut`: nothing of the kind.
+
+The first two would favour `hcbr_cut` in a comparison. So that this is read from the results by
+a rule and not by eye, the choice an arm with a cut records now ends with the share of the
+training cases above its cut, each scored by a fit that did not see it, and the report gives,
+for each such arm on each dataset and each made-up problem: that share, the share of the cases
+it answers class 1, and the folds of the decision repetitions in which it answered one class
+only. **A cut is called misplaced** on a dataset, or on a made-up problem, when the larger of
+the two shares is more than 1.5 times the smaller, or when the arm answered one class only in
+at least a tenth of the folds. The three comparisons in MCC between arms with a cut are reported
+twice: on the 30 datasets, and on those where the cut of neither arm is misplaced. The second is
+the one to read as a comparison between methods. No dataset is removed from any other table.
+
+**The run can be cut short and go on.** The machine this is run on stopped during the third
+review, for a reason outside this work. The runner now leaves the lines of each repetition in a
+directory outside the tree as soon as the repetition is done, and a run started again at the
+same commit reads them and does not run them again. A repetition draws nothing but from its
+seeds, so its lines are the same either way; a test compares the two, byte for byte. The
+description of the run says how many repetitions were read. A process now keeps one dataset in
+memory and not all those it has read.
+
+**Scale.** The machine is shared, so the run uses fewer than 14 processes; their number is in
+the description of the run and does not change a line. "About 5 hours of one processor" was
+measured before the cuts on 10 folds and the wider penalties, and is now a lower bound.
+
+**Report.** The penalties the two logistic regressions chose are listed for each dataset.
+
+**To be kept in mind when reading.**
+
+- In `order`, the arms with a cut and the penalty of `lr` depend on the order of the training
+  cases through the folds they are cut into: their scores can move between the three orders
+  though the method they cut does not look at the order.
+- On the sets, `nb` reads a category it never saw as evidence for the rarer class: the feature
+  "unseen" of a column is absent from every training row. It is naive Bayes as stated, and a
+  weak form of it on columns with many categories.
+- For a column of numbers cut into intervals, the shift of amendment 2 mostly cancels: its
+  "about 5" for taiwanese_bankruptcy_prediction is too high. The formula fits columns with many
+  categories.
+
+**What was seen since amendment 2.** None of it with a seed of this protocol, and none of it a
+score on a dataset of the benchmark.
+
+- The third reviewer ran `--quick` (S1 held, S2 to S6 did not; `lr_cut` at an MCC of 0 on one
+  condition of `cut`), made-up problems at full size with seeds 611 to 613, and made-up tables
+  with seeds 811 to 814 and 821 to 832, and reported, besides the figures above:
+  - on `cut`, `hcbr` with a cut at 0 and with its chosen cut: 0.54 and 0.53 at t = 3 on sets,
+    0.71 and 0.71 at t = -3 on sets, 0.71 and 0.71 at t = 3 on the table encoding;
+  - on `label_noise` at 30 %: `hcbr` 0.34, `hcbr_cut` 0.34, `lr_cut` 0.71, `nb_cut` 0.49,
+    `gbt_cut` 0.41, and `lr` cut at one half 0.00;
+  - on `dimension`, the MCC of `hcbr_cut`, `lr_cut` and `nb_cut`: 0.84 to 0.93, 0.94 to 0.99
+    and 0.69 to 0.72 at 100 features; 0.81 to 0.94, 0.68 to 0.74 and 0.31 to 0.34 at 1,000;
+    0.75 to 0.82, 0.41 to 0.43 and 0.10 to 0.11 at 10,000; 0.51 to 0.59, 0.14 to 0.15 and 0.00
+    to 0.05 at 100,000;
+  - the penalties `lr` chose on `dimension`, and that a penalty beyond 10,000 changes its AUC
+    by at most 0.0003.
+- From the columns and labels of the datasets, with nothing fitted: the number of features of
+  each, and that the smallest rarer class of a training fold has 113 rows, so that every cut is
+  chosen on 10 folds.
+
+No prediction is changed. No prediction was made on `dimension`, and none is added now that a
+reviewer has reported numbers on it. From what the three reviewers reported, S2, S3 and S4 look
+unlikely to hold; they stay as written.

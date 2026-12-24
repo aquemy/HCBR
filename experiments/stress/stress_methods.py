@@ -242,13 +242,20 @@ def _with_cut(
     case is scored by a fit on the folds of ``cut_folds`` that do not hold it, and the cut is
     the one with the best MCC on those scores. The scores of the cases to answer come from a
     fit on all the training cases.
+
+    The choice recorded ends with ``inner_share``: the share of the training cases whose
+    held-out score is above the cut. Next to the share of the cases answered class 1, it shows
+    a cut that did not carry over from the inner fits to the final one.
     """
     held_out = np.zeros(len(labels))
     for a, b in cut_folds(labels, seed):
         held_out[b] = score_of(rows(train, a), labels[a], rows(train, b))
     cut = best_cut(held_out, labels)
+    above = float(np.mean(held_out > cut))
     score = score_of(train, labels, test)
-    return Answer((score > cut).astype(np.int8), score, f"{choice}cut={cut!r}")
+    return Answer(
+        (score > cut).astype(np.int8), score, f"{choice}cut={cut!r},inner_share={above:.4f}"
+    )
 
 
 def _hcbr_score(train: Any, labels: Labels, test: Any) -> npt.NDArray[np.float64]:

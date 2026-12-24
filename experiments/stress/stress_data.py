@@ -15,7 +15,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -142,9 +142,13 @@ def load(
     return dataset
 
 
-@cache
+@lru_cache(maxsize=1)
 def cached(name: str) -> Dataset:
-    """Return a dataset of the list, read once per process."""
+    """Return a dataset of the list, keeping the last one read by the process.
+
+    One and not all of them: a process of a run answers many repetitions of a dataset in a
+    row, and thirty tables in each of several processes is memory the machine may not have.
+    """
     return load(name)
 
 

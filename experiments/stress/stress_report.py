@@ -62,6 +62,11 @@ PER_DATASET = (
     ("hcbr_cut", "hcbr", "mcc"),
     *((a, b, "mcc") for a, b in CUT_PAIRS),
 )
+#: A cut is called misplaced (amendment 3) when the share of the cases answered class 1 and
+#: the share of the training cases above the cut differ by more than this ratio...
+MISPLACED_RATIO = 1.5
+#: ...or when the arm answers one class only in at least this share of the folds.
+ONE_CLASS_SHARE = 0.1
 #: A dataset is unbalanced, for the prediction on the cut, below this share of its rarer class.
 UNBALANCED = 0.2
 Key = tuple[str, str, str]  # dataset or family, condition, arm
@@ -465,6 +470,68 @@ def same_answers(lines: list[dict[str, Any]], a: str, b: str) -> list[str]:
     return [name for name in dict.fromkeys(key[0] for key in found) if name not in differ]
 
 
+def inner_share(entry: dict[str, Any]) -> float:
+    """Return the share of the training cases above the cut of a line of an arm with a cut."""
+    return float(entry["choice"].split("inner_share=")[1])
+
+
+@dataclass(frozen=True)
+class Cut:
+    """Say where the cut of an arm fell on a dataset or a made-up problem.
+
+    ``inner``: the share of the training cases above the cut, each scored by a fit that did not
+    see it. ``answered``: the share of the cases answered class 1. Both are means over the
+    folds of the decision repetitions. ``one_class``: the number of those ``folds`` in which
+    the arm answered one class only.
+    """
+
+    inner: float
+    answered: float
+    one_class: int
+    folds: int
+
+    @property
+    def misplaced(self) -> bool:
+        """Apply the rule of amendment 3: the cut did not carry over to the final fit."""
+        low, high = sorted((self.inner, self.answered))
+        apart = high > MISPLACED_RATIO * low
+        return apart or self.one_class >= ONE_CLASS_SHARE * self.folds
+
+
+def cuts(lines: list[dict[str, Any]]) -> dict[Key, Cut]:
+    """Return where the cut of each arm with one fell, by (dataset or family, condition, arm)."""
+    found: dict[Key, list[dict[str, Any]]] = defaultdict(list)
+    for e in lines:
+        if e["set"] == "decision" and e["arm"] in stress_methods.CUT_ARMS:
+            found[e["dataset"], e["condition"], e["arm"]].append(e)
+    result = {}
+    for key, folds in found.items():
+        answered = [(e["tp"] + e["fp"]) / e["n_test"] for e in folds]
+        result[key] = Cut(
+            float(np.mean([inner_share(e) for e in folds])),
+            float(np.mean(answered)),
+            sum(a in (0.0, 1.0) for a in answered),
+            len(folds),
+        )
+    return result
+
+
+def _cut_table(found: dict[Key, Cut], where: Sequence[tuple[str, str]]) -> list[str]:
+    """Lay out where the cuts fell: one row per dataset or problem, one cell per arm."""
+    cut_arms = list(stress_methods.CUT_ARMS)
+    rows = []
+    for dataset, condition in where:
+        row: list[object] = [f"{dataset}, {condition}" if condition else dataset]
+        for arm in cut_arms:
+            cut = found[dataset, condition, arm]
+            row.append(
+                f"{cut.inner:.3f} / {cut.answered:.3f} / {cut.one_class} of {cut.folds}"
+                + (" **misplaced**" if cut.misplaced else "")
+            )
+        rows.append(row)
+    return _table(["", *(f"`{arm}`" for arm in cut_arms)], rows)
+
+
 def _row(cells: Sequence[object]) -> str:
     return "| " + " | ".join(str(c) for c in cells) + " |"
 
@@ -472,6 +539,10 @@ def _row(cells: Sequence[object]) -> str:
 def _table(header: Sequence[str], rows: Sequence[Sequence[object]], left: int = 1) -> list[str]:
     align = ["---"] * left + ["---:"] * (len(header) - left)
     return [_row(header), _row(align), *(_row(r) for r in rows), ""]
+
+
+def _most(counted: tuple[str, int]) -> tuple[int, str]:
+    return (-counted[1], counted[0])
 
 
 def _z(d: Difference) -> str:
@@ -490,6 +561,7 @@ def _tabarena_sections(
 ) -> list[str]:
     names, arms = list(spec.datasets), stress_methods.TABLE_ARMS
     scores = {m: values(lines, m, spec.seeds) for m in METRICS}
+    where_cut = cuts(lines)
     out = ["## Datasets", "", "### Predictions", ""]
     out += _table(
         ["prediction", "statement", "found", "held"],
@@ -564,17 +636,41 @@ def _tabarena_sections(
                     f"{np.median([d.mean for d in ds]):+.4f}",
                 ]
             )
-        out += _table(
-            [
-                "difference",
-                "resolved for the first",
-                "for the second",
-                "not resolved",
-                "mean",
-                "median",
-            ],
-            rows,
-        )
+        header = [
+            "difference",
+            "resolved for the first",
+            "for the second",
+            "not resolved",
+            "mean",
+            "median",
+        ]
+        out += _table(header, rows)
+        if m == "mcc":
+            out += [
+                "The same three comparisons on the datasets where the cut of neither arm is "
+                'misplaced, by the rule under "Where the cuts fell":',
+                "",
+            ]
+            rows = []
+            for a, b in CUT_PAIRS:
+                kept = [
+                    n
+                    for n in names
+                    if not (where_cut[n, "", a].misplaced or where_cut[n, "", b].misplaced)
+                ]
+                ds = [compare(scores[m], (n, "", a), (n, "", b)) for n in kept]
+                rows.append(
+                    [
+                        f"`{a}` - `{b}`",
+                        len(kept),
+                        _count(ds, 1),
+                        _count(ds, -1),
+                        _count(ds, 0),
+                        f"{np.mean([d.mean for d in ds]):+.4f}" if ds else "-",
+                        f"{np.median([d.mean for d in ds]):+.4f}" if ds else "-",
+                    ]
+                )
+            out += _table([header[0], "datasets", *header[1:]], rows)
     for m in METRICS:
         out += [f"### {m.upper()} of each arm on each dataset", ""]
         out += _table(
@@ -619,6 +715,33 @@ def _tabarena_sections(
             for n in names
         ],
     )
+    out += [
+        "### Where the cuts fell",
+        "",
+        "For each arm with a cut: the share of the training rows above its cut, each row scored "
+        "by a fit that did not see it; the share of the held-out rows it answers class 1; and "
+        "the folds, of those of the decision repetitions, in which it answered one class only. "
+        "When the first two differ widely the cut did not carry over to the fit on all the "
+        "training rows, and the MCC of the arm on that dataset says so and little else. A cut "
+        f"is marked misplaced when the larger of the two is more than {MISPLACED_RATIO:g} times "
+        f"the smaller, or when the arm answers one class only in at least {ONE_CLASS_SHARE:.0%} "
+        "of the folds.",
+        "",
+    ]
+    out += _cut_table(where_cut, [(n, "") for n in names])
+    out += ["### Penalties chosen on each dataset", ""]
+    penalties = []
+    for n in names:
+        row = [n]
+        for arm in ("lr", "lr_raw"):
+            chosen = Counter(
+                e["choice"].removeprefix("alpha=")
+                for e in lines
+                if (e["dataset"], e["arm"], e["set"]) == (n, arm, "decision")
+            )
+            row.append(", ".join(f"{k} ({v})" for k, v in sorted(chosen.items(), key=_most)))
+        penalties.append(row)
+    out += _table(["dataset", "`lr`", "`lr_raw`"], penalties, left=3)
     out += ["### Settings chosen", ""]
     for arm in ("hcbr_cv", "lr", "lr_raw"):  # `lr_cut` chooses the penalty `lr` chooses
         chosen = Counter(e["choice"] for e in lines if e["arm"] == arm and e["set"] == "decision")
@@ -676,6 +799,21 @@ def _synthetic_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
                 for condition in stress_synthetic.conditions(family, spec.sizes)
             ]
             out += _table(["condition", "class 1", *(f"`{arm}`" for arm in arms)], rows)
+    out += [
+        "### Where the cuts fell on the made-up problems",
+        "",
+        "As for the datasets: training cases above the cut, cases answered class 1, and the "
+        "samples of the decision repetitions in which the arm answered one class only.",
+        "",
+    ]
+    out += _cut_table(
+        cuts(lines),
+        [
+            (family, condition)
+            for family in stress_synthetic.FAMILIES
+            for condition in stress_synthetic.conditions(family, spec.sizes)
+        ],
+    )
     out += ["### Penalties `lr` chose on the made-up problems", ""]
     for family in stress_synthetic.FAMILIES:
         chosen = Counter(

@@ -24,7 +24,7 @@ import platform
 import subprocess
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
@@ -269,7 +269,9 @@ def uncommitted_changes(directory: Path = HERE) -> bool:
     return bool(_git("status", "--porcelain", directory=directory))
 
 
-def provenance(scale: str, seconds: float, changed: bool, jobs: int, commit: str) -> dict[str, Any]:
+def provenance(
+    scale: str, seconds: float, changed: bool, jobs: int, commit: str, read: int = 0
+) -> dict[str, Any]:
     """Say what produced the lines: sources, versions, machine, protocol constants.
 
     ``commit``: the commit of the tree when the run started. ``changed``: whether the tree had
@@ -292,6 +294,7 @@ def provenance(scale: str, seconds: float, changed: bool, jobs: int, commit: str
         "machine": platform.platform(),
         "jobs": jobs,
         "seconds": round(seconds, 1),
+        "repetitions_read_from_a_checkpoint": read,
         "datasets_list_sha256": hashlib.sha256(stress_data.MANIFEST.read_bytes()).hexdigest(),
         "datasets": list(QUICK_DATASETS) if quick else list(stress_data.read_manifest()),
         "families": list(stress_synthetic.FAMILIES),
@@ -305,13 +308,62 @@ def provenance(scale: str, seconds: float, changed: bool, jobs: int, commit: str
     }
 
 
-def run(scale: str, jobs: int) -> list[Line]:
-    """Run every repetition and return the lines in the order of the tasks."""
+Task = tuple[str, str, str, int, str]
+
+
+def _kept(checkpoint: Path, task: Task) -> Path:
+    part, name, set_name, seed, scale = task
+    return checkpoint / f"{scale}-{part}-{name}-{set_name}-{seed}.json"
+
+
+def _read_kept(checkpoint: Path | None, task: Task, commit: str) -> list[Line] | None:
+    """Return the lines a task left in the checkpoint at this commit, if it did."""
+    if checkpoint is None or not _kept(checkpoint, task).exists():
+        return None
+    kept = json.loads(_kept(checkpoint, task).read_text(encoding="utf-8"))
+    if kept["commit"] != commit or kept["task"] != list(task):
+        return None
+    lines: list[Line] = kept["lines"]
+    return lines
+
+
+def _keep(checkpoint: Path | None, task: Task, commit: str, lines: list[Line]) -> None:
+    """Leave the lines of a task in the checkpoint, whole or not at all."""
+    if checkpoint is None:
+        return
+    partial = _kept(checkpoint, task).with_suffix(".partial")
+    partial.write_text(
+        json.dumps({"commit": commit, "task": list(task), "lines": lines}), encoding="utf-8"
+    )
+    partial.replace(_kept(checkpoint, task))
+
+
+def run(
+    scale: str, jobs: int, checkpoint: Path | None = None, commit: str = ""
+) -> tuple[list[Line], int]:
+    """Run every repetition and return the lines in the order of the tasks.
+
+    With a checkpoint, the lines of a repetition are left there as soon as it is done, and a
+    repetition already there at the same commit is read and not run again: a run that was cut
+    short goes on where it stopped. A repetition draws nothing but from its seeds, so its lines
+    are the same either way. Also returned: the number of repetitions read from the checkpoint.
+    """
     work = tasks(scale)
+    done = {task: _read_kept(checkpoint, task, commit) for task in work}
+    read = sum(lines is not None for lines in done.values())
+    left = [task for task in work if done[task] is None]
     if jobs == 1:
-        return [entry for task in work for entry in _task(task)]
-    with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
-        return [entry for lines in pool.map(_task, work) for entry in lines]
+        for task in left:
+            done[task] = _task(task)
+            _keep(checkpoint, task, commit, done[task] or [])
+    elif left:
+        with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
+            running = {pool.submit(_task, task): task for task in left}
+            for finished in as_completed(running):
+                task = running[finished]
+                done[task] = finished.result()
+                _keep(checkpoint, task, commit, done[task] or [])
+    return [entry for task in work for entry in done[task] or []], read
 
 
 def write(lines: list[Line], directory: Path) -> None:
@@ -330,6 +382,13 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--timing", action="store_true", help="seconds of each arm, no score")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="a directory outside the tree where each repetition is kept as soon as it is "
+        "done, and read from when the run is started again at the same commit",
+    )
     options = parser.parse_args(arguments)
     scale = "quick" if options.quick else "full"
     output = options.output or HERE / ("results-quick" if options.quick else "results")
@@ -360,12 +419,19 @@ def main(arguments: list[str] | None = None) -> int:
         if changed:
             print("error: uncommitted changes; commit before the full run", file=sys.stderr)
             return 1
+        if options.checkpoint and options.checkpoint.resolve().is_relative_to(
+            Path(_git("rev-parse", "--show-toplevel")).resolve()
+        ):
+            print("error: the checkpoint must be outside the tree", file=sys.stderr)
+            return 1
         for name in names:  # downloaded and checked here, once, before any process starts
             stress_data.cached(name)
     output.mkdir(parents=True, exist_ok=True)
+    if options.checkpoint:
+        options.checkpoint.mkdir(parents=True, exist_ok=True)
 
     start = time.perf_counter()
-    lines = run(scale, options.jobs)
+    lines, read = run(scale, options.jobs, options.checkpoint, commit)
     seconds = time.perf_counter() - start
     # Read before anything is written: the results are themselves uncommitted files.
     changed = changed or uncommitted_changes() or _git("rev-parse", "HEAD") != commit
@@ -373,7 +439,8 @@ def main(arguments: list[str] | None = None) -> int:
     described = {name: partition(name, scale) for name in names}
     (output / "partition.json").write_text(json.dumps(described, indent=1) + "\n", encoding="utf-8")
     (output / "run.json").write_text(
-        json.dumps(provenance(scale, seconds, changed, options.jobs, commit), indent=1) + "\n",
+        json.dumps(provenance(scale, seconds, changed, options.jobs, commit, read), indent=1)
+        + "\n",
         encoding="utf-8",
     )
     print(f"{len(lines)} lines in {seconds:.1f} s -> {output}", file=sys.stderr)

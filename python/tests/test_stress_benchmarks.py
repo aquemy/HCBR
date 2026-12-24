@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import warnings
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -406,18 +407,22 @@ def test_the_cut_arm_cuts_the_default_support_where_the_inner_folds_say(
         model = HCBRClassifier(random_state=0).fit(train[a], problem.train_labels[a])
         held_out[b] = model.decision_function(train[b])
     cut = methods.best_cut(held_out, problem.train_labels)
-    assert cut_answer.choice == f"cut={cut!r}"
+    share = float(np.mean(held_out > cut))
+    assert cut_answer.choice == f"cut={cut!r},inner_share={share:.4f}"
+    assert 0.0 < share < 1.0
     assert cut != 0.0
     assert np.array_equal(cut_answer.predicted, cut_answer.score > cut)
     assert not np.array_equal(cut_answer.predicted, answers["hcbr"].predicted)
 
 
-def held_out_cut(problem: synthetic.Problem, score_of: Any, seed: int) -> float:
+def held_out_cut(problem: synthetic.Problem, score_of: Any, seed: int) -> tuple[float, str]:
+    """Return the cut chosen on held-out scores, and how an arm records it."""
     held_out = np.zeros(len(problem.train_labels))
     train = sp.csr_matrix(problem.train)
     for a, b in methods.cut_folds(problem.train_labels, seed):
         held_out[b] = score_of(train[a], problem.train_labels[a], train[b])
-    return methods.best_cut(held_out, problem.train_labels)
+    cut = methods.best_cut(held_out, problem.train_labels)
+    return cut, f"cut={cut!r},inner_share={np.mean(held_out > cut):.4f}"
 
 
 def test_the_baselines_with_a_cut_cut_their_own_scores_where_the_inner_folds_say(
@@ -446,9 +451,9 @@ def test_the_baselines_with_a_cut_cut_their_own_scores_where_the_inner_folds_say
         assert np.array_equal(answers[arm].score, answers[base].score), arm
         if arm == "hcbr_cut":
             continue
-        cut = held_out_cut(problem, score_of[arm], 11)
+        cut, recorded = held_out_cut(problem, score_of[arm], 11)
         prefix = f"alpha={alpha}," if arm == "lr_cut" else ""
-        assert answers[arm].choice == f"{prefix}cut={cut!r}", arm
+        assert answers[arm].choice == prefix + recorded, arm
         assert np.array_equal(answers[arm].predicted, answers[arm].score > cut), arm
         assert cut != 0.0
 
@@ -667,7 +672,8 @@ def test_the_arms_on_the_columns_are_what_the_protocol_says(
 
     for arm, base in methods.CUT_ARMS.items():
         assert np.array_equal(table_answers[arm].score, table_answers[base].score), arm
-        cut = float(table_answers[arm].choice.split("cut=")[1])
+        cut = float(table_answers[arm].choice.split("cut=")[1].split(",inner_share=")[0])
+        assert 0.0 <= report.inner_share({"choice": table_answers[arm].choice}) <= 1.0
         assert np.array_equal(table_answers[arm].predicted, table_answers[arm].score > cut)
     assert table_answers["lr_cut"].choice.startswith(table_answers["lr"].choice + ",cut=")
 
@@ -678,7 +684,9 @@ def test_the_arms_on_the_columns_are_what_the_protocol_says(
         model = methods._boosted(21).fit(a.iloc[i], table[1][i])
         held_out[j] = model.predict(a.iloc[j], raw_score=True)
     cut = methods.best_cut(held_out, table[1])
-    assert table_answers["gbt_cut"].choice == f"cut={cut!r}"
+    share = float(np.mean(held_out > cut))
+    assert table_answers["gbt_cut"].choice == f"cut={cut!r},inner_share={share:.4f}"
+    assert report.inner_share({"choice": table_answers["gbt_cut"].choice}) == round(share, 4)
 
 
 def test_the_answers_do_not_depend_on_the_categories_the_whole_table_declares(
@@ -844,7 +852,7 @@ def test_a_commit_made_during_the_run_is_seen(
     heads = iter(["before", "after"])
     monkeypatch.setattr(run, "_git", lambda *_, **__: next(heads))
     monkeypatch.setattr(run, "uncommitted_changes", lambda: False)
-    monkeypatch.setattr(run, "run", lambda *_: [])
+    monkeypatch.setattr(run, "run", lambda *_: ([], 0))
     monkeypatch.setattr(run, "partition", lambda *_: {})
     monkeypatch.setattr(stress_data, "cached", lambda name: None)
     assert run.main(["--output", str(tmp_path)]) == 0
@@ -1035,11 +1043,117 @@ def test_the_tree_is_read_before_the_results_are_written(
 ) -> None:
     states = iter([False, True])
     monkeypatch.setattr(run, "uncommitted_changes", lambda: next(states))
-    monkeypatch.setattr(run, "run", lambda *_: [])
+    monkeypatch.setattr(run, "run", lambda *_: ([], 0))
     monkeypatch.setattr(run, "partition", lambda *_: {})
     monkeypatch.setattr(stress_data, "cached", lambda name: None)
     assert run.main(["--output", str(tmp_path)]) == 0
     assert json.loads((tmp_path / "run.json").read_text())["uncommitted_changes"] is True
+
+
+def test_a_run_goes_on_from_its_checkpoint(
+    quick_results: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept, first, second = tmp_path / "kept", tmp_path / "first", tmp_path / "second"
+    assert (
+        run.main(["--quick", "--jobs", "1", "--output", str(first), "--checkpoint", str(kept)]) == 0
+    )
+    parts = sorted(kept.iterdir())
+    assert len(parts) == len(run.tasks("quick")) == 32
+    assert not [p for p in parts if p.suffix != ".json"]
+    for name in run.FILES.values():
+        assert report.read(first / name) == report.read(quick_results / name)
+    assert json.loads((first / "run.json").read_text())["repetitions_read_from_a_checkpoint"] == 0
+
+    # Cut short: five repetitions are missing, one is of another commit, one is of another task.
+    for part in parts[:5]:
+        part.unlink()
+    other_commit = json.loads(parts[5].read_text())
+    parts[5].write_text(json.dumps({**other_commit, "commit": "0" * 40}))
+    other_task = json.loads(parts[6].read_text())
+    parts[6].write_text(json.dumps({**other_task, "task": [*other_task["task"][:3], 1, "quick"]}))
+    ran = []
+    task = run._task
+    monkeypatch.setattr(run, "_task", lambda t: ran.append(t) or task(t))
+    assert (
+        run.main(["--quick", "--jobs", "1", "--output", str(second), "--checkpoint", str(kept)])
+        == 0
+    )
+    assert len(ran) == 7
+    assert json.loads((second / "run.json").read_text())["repetitions_read_from_a_checkpoint"] == 25
+    for name in run.FILES.values():
+        assert (second / name).read_bytes() == (first / name).read_bytes()
+    assert len(list(kept.iterdir())) == 32
+
+    # Nothing is left to run: no repetition is run again.
+    monkeypatch.setattr(run, "_task", lambda t: pytest.fail("a repetition was run again"))
+    third = tmp_path / "third"
+    assert (
+        run.main(["--quick", "--jobs", "2", "--output", str(third), "--checkpoint", str(kept)]) == 0
+    )
+    for name in run.FILES.values():
+        assert (third / name).read_bytes() == (first / name).read_bytes()
+
+
+def test_a_checkpoint_fills_as_the_repetitions_finish_with_several_processes(
+    tmp_path: Path,
+) -> None:
+    kept = tmp_path / "kept"
+    lines, read = run.run("quick", 2, kept.resolve() if kept.mkdir() is None else kept, "c" * 40)
+    assert read == 0
+    assert len(list(kept.glob("*.json"))) == 32
+    again, read = run.run("quick", 2, kept, "c" * 40)
+    assert (again, read) == (lines, 32)
+    assert run.run("quick", 1, kept, "d" * 40)[1] == 0
+
+
+def test_the_full_run_refuses_a_checkpoint_inside_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(run, "run", lambda *_: pytest.fail("the run started"))
+    monkeypatch.setattr(run, "uncommitted_changes", lambda: False)
+    inside = Path(run.__file__).resolve().parent / "results-quick" / "kept"
+    assert run.main(["--output", str(tmp_path), "--checkpoint", str(inside)]) == 1
+    assert "outside the tree" in capsys.readouterr().err
+    assert not inside.exists()
+
+
+def test_the_lines_are_written_before_the_partitions_are_described(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any) -> dict[str, Any]:
+        raise RuntimeError("no partition")
+
+    monkeypatch.setattr(run, "partition", fail)
+    with pytest.raises(RuntimeError, match="no partition"):
+        run.main(["--quick", "--jobs", "1", "--output", str(tmp_path)])
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(run.FILES.values())
+    assert len(report.read(tmp_path / "tabarena.csv.xz")) == 2 * 4 * 3 * 17
+
+
+def test_a_process_keeps_one_dataset() -> None:
+    assert stress_data.cached.cache_info().maxsize == 1
+
+
+def test_the_seconds_are_measured_on_the_split_and_seed_of_the_timing_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = run.made_up("quick_a")
+    given = []
+
+    def record(
+        train: pd.DataFrame, labels: np.ndarray, test: pd.DataFrame, seed: int
+    ) -> dict[str, Any]:
+        given.append((train.index.to_numpy(), labels, test.index.to_numpy(), seed))
+        return {}
+
+    monkeypatch.setattr(methods, "table_arms", record)
+    assert run.timing(["quick_a"], "quick") == []
+    train, test = run.splits(data.labels, run.TIMING_SEED)[0]
+    assert run.TIMING_SEED == 7000
+    assert np.array_equal(given[0][0], train)
+    assert np.array_equal(given[0][1], data.labels[train])
+    assert np.array_equal(given[0][2], test)
+    assert given[0][3] == 7000
 
 
 def test_the_partition_of_a_table_is_described() -> None:
@@ -1048,6 +1162,12 @@ def test_the_partition_of_a_table_is_described() -> None:
     assert described["elements"] <= described["features"]
     assert described["single_feature_elements"] <= described["elements"]
     assert described["largest_element"] >= 1
+    # With the intervals of the arms: the features are those of the encoding of `hcbr`.
+    table = methods.cells(run.made_up("quick_a").frame)
+    with_intervals = methods.encode(table, table[:1], methods.BINS)[0]
+    without = methods.encode(table, table[:1], None)[0]
+    assert described["features"] == int((with_intervals.sum(axis=0) > 0).sum())
+    assert described["features"] != int((without.sum(axis=0) > 0).sum())
 
 
 def test_the_timing_pass_keeps_seconds_only(tmp_path: Path) -> None:
@@ -1166,6 +1286,11 @@ def test_a_repetition_is_the_mean_of_its_folds_in_the_order_of_the_seeds() -> No
     assert found["decision"].tolist() == pytest.approx([0.2, 0.5])
     assert report.mean(report.values(lines, "auc", seeds), ("d", "", "a")) == pytest.approx(0.35)
     assert report.values(lines, "mcc", seeds)["d", "", "a"]["noise"].tolist() == [1.0, 1.0]
+    # Three folds, where a mean is not a median.
+    three = lines_of({("d", "", "a"): {"noise": [[0.1, 0.2, 0.9]], "decision": [[0.0, 0.0, 0.6]]}})
+    found = report.values(three, "auc", {"noise": (0,), "decision": (100,)})["d", "", "a"]
+    assert found["noise"].tolist() == pytest.approx([0.4])
+    assert found["decision"].tolist() == pytest.approx([0.2])
 
 
 def test_the_metric_of_a_line() -> None:
@@ -1438,6 +1563,26 @@ def test_conditions_that_do_not_answer_one_sample_are_refused(quick_results: Pat
         report.check_synthetic(other, spec)
     report.check_synthetic(made_up, spec)
 
+    # The two encodings of one rule of `cut` answer the same labels; two rules do not.
+    one = next(
+        e for e in made_up if e["dataset"] == "cut" and "table" in e["condition"] and e["tn"]
+    )
+    target = (one["condition"], one["set"], one["seed"])
+    encoding = [
+        dict(e, tp=e["tp"] + 1, tn=e["tn"] - 1)
+        if e["dataset"] == "cut" and (e["condition"], e["set"], e["seed"]) == target and e["tn"]
+        else e
+        for e in made_up
+    ]
+    with pytest.raises(report.ReportError, match=r"conditions of one sample|same cases"):
+        report.check_synthetic(encoding, spec)
+    positives = {
+        e["condition"]: e["tp"] + e["fn"]
+        for e in made_up
+        if e["dataset"] == "cut" and (e["set"], e["seed"]) == (one["set"], one["seed"])
+    }
+    assert len(set(positives.values())) == 5
+
 
 def test_a_description_that_is_not_of_this_run_is_refused(
     quick_results: Path, tmp_path: Path
@@ -1477,6 +1622,9 @@ def test_a_description_that_is_not_of_this_run_is_refused(
     (tmp_path / "timing.json").write_text(json.dumps({**timed, "commit": "0" * 40}))
     with pytest.raises(report.ReportError, match="commit of the run"):
         report.report(tmp_path, spec)
+    (tmp_path / "timing.json").write_text(json.dumps({**timed, "scale": "full"}))
+    with pytest.raises(report.ReportError, match="commit of the run"):
+        report.report(tmp_path, spec)
     (tmp_path / "timing.json").write_text(json.dumps(timed))
     (tmp_path / "timing.csv").write_text(
         "dataset,n_train,n_test,arm,seconds\nquick_a,160,80,hcbr,0.001\n"
@@ -1504,6 +1652,18 @@ def test_the_full_description_must_be_of_the_list_of_datasets_of_this_tree() -> 
 
     listed = hashlib.sha256(stress_data.MANIFEST.read_bytes()).hexdigest()
     report.check_run({**described, "datasets_list_sha256": listed}, spec)
+
+
+def test_the_rule_of_a_misplaced_cut() -> None:
+    assert (report.MISPLACED_RATIO, report.ONE_CLASS_SHARE) == (1.5, 0.1)
+    assert not report.Cut(0.20, 0.20, 0, 30).misplaced
+    assert not report.Cut(0.20, 0.30, 2, 30).misplaced  # exactly 1.5 times, and 2 of 30 folds
+    assert report.Cut(0.20, 0.31, 0, 30).misplaced
+    assert report.Cut(0.31, 0.20, 0, 30).misplaced
+    assert report.Cut(0.20, 0.20, 3, 30).misplaced
+    assert report.Cut(0.0, 0.01, 0, 30).misplaced
+    assert not report.Cut(0.0, 0.0, 0, 30).misplaced
+    assert report.Cut(0.09, 0.71, 0, 30).misplaced
 
 
 def test_the_datasets_where_two_arms_are_the_same_are_named() -> None:
@@ -1625,7 +1785,79 @@ def test_the_report_holds_the_numbers_of_the_lines(quick_results: Path) -> None:
     assert (
         "`hcbr` | `hcbr_cut` | `nb` | `nb_cut` | `lr` | `lr_cut` | `gbt` | `gbt_cut` |" in answered
     )
-    assert "- `xor`: alpha=" in section("Penalties `lr` chose on the made-up problems")
+    made_up = report.read(quick_results / "synthetic.csv.xz")
+    made_up_penalties = section("Penalties `lr` chose on the made-up problems")
+    chosen = Counter(
+        e["choice"]
+        for e in made_up
+        if (e["dataset"], e["arm"], e["set"]) == ("xor", "lr", "decision")
+    )
+    listed = ", ".join(f"{k} ({v})" for k, v in sorted(chosen.items(), key=lambda t: -t[1]))
+    assert f"- `xor`: {listed}\n" in made_up_penalties + "\n"
+    assert sum(chosen.values()) == 2 * 2  # two conditions, the two decision samples
+
+    # Where the cuts fell: training rows above the cut, rows answered class 1, one-class folds.
+    folds = [
+        e
+        for e in tabarena
+        if (e["dataset"], e["arm"], e["set"]) == ("quick_b", "nb_cut", "decision")
+    ]
+    test_share = [(e["tp"] + e["fp"]) / e["n_test"] for e in folds]
+    cell = (
+        f"{np.mean([report.inner_share(e) for e in folds]):.3f} / {np.mean(test_share):.3f} / "
+        f"{sum(a in (0.0, 1.0) for a in test_share)} of 6"
+    )
+    cuts = section("Where the cuts fell")
+    row = next(line for line in cuts.splitlines() if line.startswith("| quick_b |"))
+    assert row.split(" | ")[2] == cell
+    assert "| `hcbr_cut` | `nb_cut` | `lr_cut` | `gbt_cut` |" in cuts
+    assert "| cut, t=3,encoding=set | " in section("Where the cuts fell on the made-up problems")
+    others = [
+        e
+        for e in tabarena
+        if e["dataset"] == "quick_b" and e["set"] == "decision" and e["arm"] != "nb_cut"
+    ]
+    one_class = [dict(e, tp=0, fp=0, fn=e["tp"] + e["fn"], tn=e["fp"] + e["tn"]) for e in folds[:2]]
+    found = report.cuts([*others, *one_class, *folds[2:]])
+    table = report._cut_table(found, [("quick_b", "")])
+    expected = 2 + sum(a in (0.0, 1.0) for a in test_share[2:])
+    assert table[2].split(" | ")[2].endswith(f" / {expected} of 6 **misplaced**")
+    assert found["quick_b", "", "nb_cut"].one_class == expected
+    assert set(found) == {("quick_b", "", arm) for arm in methods.CUT_ARMS}
+
+    # The comparisons between arms with a cut, again without the datasets of a misplaced cut.
+    where = report.cuts(tabarena)
+    kept = [
+        n
+        for n in names
+        if not (where[n, "", "hcbr_cut"].misplaced or where[n, "", "nb_cut"].misplaced)
+    ]
+    ds = [report.compare(mcc, (n, "", "hcbr_cut"), (n, "", "nb_cut")) for n in kept]
+    counts = [sum(x.favours == sign for x in ds) for sign in (1, -1, 0)]
+    numbers = (
+        f"{np.mean([x.mean for x in ds]):+.4f} | {np.median([x.mean for x in ds]):+.4f}"
+        if ds
+        else "- | -"
+    )
+    again = section("Comparisons, MCC").split("is misplaced")[1]
+    assert (
+        f"| `hcbr_cut` - `nb_cut` | {len(kept)} | {counts[0]} | {counts[1]} | {counts[2]} | {numbers} |"
+        in again
+    )
+
+    # The penalties chosen, dataset by dataset.
+    chosen = Counter(
+        e["choice"].removeprefix("alpha=")
+        for e in tabarena
+        if (e["dataset"], e["arm"], e["set"]) == ("quick_a", "lr_raw", "decision")
+    )
+    listed = ", ".join(f"{k} ({v})" for k, v in sorted(chosen.items(), key=lambda t: (-t[1], t[0])))
+    row = next(
+        line
+        for line in section("Penalties chosen on each dataset").splitlines()
+        if line.startswith("| quick_a |")
+    )
+    assert row.split(" | ")[2].rstrip(" |") == listed
     ds = [report.compare(mcc, (n, "", "hcbr_cut"), (n, "", "hcbr")) for n in names]
     counts = [sum(x.favours == s for x in ds) for s in (1, -1, 0)]
     line = f"| `hcbr_cut` - `hcbr` | {counts[0]} | {counts[1]} | {counts[2]} | {np.mean([x.mean for x in ds]):+.4f} | {np.median([x.mean for x in ds]):+.4f} |"
