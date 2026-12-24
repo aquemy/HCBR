@@ -26,7 +26,8 @@ Each preset builds into `build/<preset>`; `cmake --list-presets` shows them all.
 ## Contributing
 
 Run `pre-commit install` once: formatting and file hygiene are then checked on every commit. The
-`tidy` preset runs clang-tidy on the library and its tests.
+`tidy` preset runs clang-tidy on the library and its tests. The `fuzz` preset (Clang with libFuzzer)
+builds one fuzz target per function that reads untrusted bytes; seeds are in `fuzz/corpus`.
 
 # Publications
 

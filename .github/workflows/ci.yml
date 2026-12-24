@@ -57,6 +57,24 @@ jobs:
       - name: Configure, build and test
         run: cmake --workflow --preset ${{ matrix.preset }}
 
+  fuzz:
+    name: fuzz (short run)
+    runs-on: ubuntu-26.04
+    env:
+      CXX: clang++-22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the fuzz targets
+        run: |
+          cmake --preset fuzz
+          cmake --build --preset fuzz
+      - name: parse_fuzz
+        # New inputs go to a scratch directory; the checked-in seeds are only read.
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus"
+          build/fuzz/fuzz/parse_fuzz "$RUNNER_TEMP/corpus" fuzz/corpus/parse \
+            -max_total_time=60 -max_len=4096 -print_final_stats=1
+
   lint:
     name: format and static analysis
     runs-on: ubuntu-26.04

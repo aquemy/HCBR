@@ -22,7 +22,8 @@ Checks: >
   -modernize-use-trailing-return-type,
   -readability-identifier-length,
   -readability-magic-numbers,
-  -readability-function-cognitive-complexity
+  -readability-function-cognitive-complexity,
+  -readability-trailing-comma
 # Why each one is off:
 #   easily-swappable-parameters   fires on every (rows, cols)-shaped signature; strong id types
 #                                 (FeatureId, CaseId, ElementId) are how this code prevents swaps
@@ -33,8 +34,9 @@ Checks: >
 #   use-trailing-return-type      a style, not a defect
 #   identifier-length             i, j, e, x mirror the paper's notation
 #   function-cognitive-complexity Catch2's TEST_CASE bodies trip it
+#   trailing-comma                layout is clang-format's job; two tools must not own one rule
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*/(include/hcbr|src|apps|tests|bench)/.*'
+HeaderFilterRegex: '.*/(include/hcbr|src|apps|tests|bench|fuzz)/.*'
 FormatStyle: file
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase, value: lower_case }

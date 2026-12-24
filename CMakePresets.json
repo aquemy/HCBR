@@ -58,6 +58,18 @@
       }
     },
     {
+      "name": "fuzz",
+      "displayName": "libFuzzer targets under AddressSanitizer + UndefinedBehaviorSanitizer (Clang)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "HCBR_BUILD_TESTS": "OFF",
+        "HCBR_BUILD_FUZZERS": "ON",
+        "HCBR_HARDENING": "ON",
+        "HCBR_SANITIZE": "address;undefined"
+      }
+    },
+    {
       "name": "tidy",
       "displayName": "Debug build that runs clang-tidy on our targets",
       "inherits": "base",
@@ -73,6 +85,7 @@
     { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
     { "name": "tsan", "configurePreset": "tsan" },
     { "name": "coverage", "configurePreset": "coverage" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
     { "name": "tidy", "configurePreset": "tidy" }
   ],
   "testPresets": [

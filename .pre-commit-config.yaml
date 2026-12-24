@@ -1,10 +1,11 @@
-# Files the build does not compile yet are left as they are until they are ported; this list
-# shrinks with each port and is empty at the end.
+# Files the build does not compile yet are left as they are until they are ported; that part of
+# the list shrinks with each port. Fuzzing seeds are byte-exact inputs and are never rewritten.
 exclude: >-
   (?x)^(
-    src/(casebase|casebase_optimized|ensemble|hcbr|io|learning_sequence|sequence|utils)\.cpp
+    src/(casebase|casebase_optimized|ensemble|hcbr|learning_sequence|sequence|utils)\.cpp
     | include/(json\.hpp|tclap/.*)
     | (bindings|data|experiments|papers|results|script|utils)/.*
+    | fuzz/corpus/.*
     | params.*\.json
   )$
 
