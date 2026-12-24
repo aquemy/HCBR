@@ -1,16 +1,19 @@
 """Run the study of PROTOCOL.md: support policy and number of epochs, by cross-validation.
 
-    python experiments/support_policy/run.py              # the full run, a few minutes
+    python experiments/support_policy/run.py              # the full run, about a quarter of an hour
     python experiments/support_policy/run.py --quick      # a test of the code path, never a result
 
-Writes one line per (dataset, repetition, fold, arm) with the confusion counts on the held-out
-part, and a JSON file that says what produced them. ``analyze.py`` turns them into the verdict.
+Writes one line per (dataset, repetition, fold, order, arm) with the confusion counts on the
+held-out part, and a JSON file that says what produced them. ``analyze.py`` turns them into the
+verdict. The full run refuses to start from a tree with uncommitted changes, and to overwrite
+results that are there. ``--quick`` runs on made-up tables and never reads a dataset.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import platform
 import subprocess
@@ -27,7 +30,7 @@ import sklearn
 from sklearn.model_selection import StratifiedKFold
 
 import hcbr
-from hcbr import FeatureSetEncoder, HCBRClassifier
+from hcbr import FeatureSetEncoder, HCBRClassifier, _core
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
@@ -40,15 +43,19 @@ EPOCHS = (0, 1, 5, 20)
 N_SPLITS = 10
 #: The repetitions of the protocol: one seed is one assignment of the cases to ten folds.
 SEEDS = {"noise": tuple(range(1000, 1020)), "decision": tuple(range(20))}
-#: ``--quick`` has seeds of its own, so that it never produces a number of the protocol.
+#: ``random``: the training cases of a fold in an order drawn for that fold, which is what the
+#: decision is taken on. ``file``: in the order of the dataset file, for the record.
+ORDERS = ("random", "file")
+#: ``--quick`` has seeds and tables of its own, so that it never produces a number of the protocol.
 QUICK_SEEDS = {"noise": (9000, 9001), "decision": (9100, 9101)}
-QUICK_CASES = 400
+QUICK_CASES = 300
 FIELDS = (
     "scale",
     "dataset",
     "set",
     "seed",
     "fold",
+    "order",
     "policy",
     "epochs",
     "n_train",
@@ -63,19 +70,26 @@ Table = tuple[npt.NDArray[np.object_], npt.NDArray[np.int64]]
 Counts = tuple[int, int, int, int]
 
 
-@cache
-def dataset(name: str, limit: int | None = None) -> Table:
-    """Return the cells and the 0/1 labels of a fetched dataset.
+def made_up(name: str) -> Table:
+    """Return a made-up table for ``--quick``: a few columns of categories and a noisy label."""
+    rng = np.random.default_rng([DATASETS.index(name), 77])
+    cells = np.empty((QUICK_CASES, 5), dtype=object)
+    for j, values in enumerate((3, 4, 2, 6, 3)):
+        cells[:, j] = [str(v) for v in rng.integers(0, values, size=QUICK_CASES)]
+    cells[rng.random(cells.shape) < 0.1] = None
+    signal = (cells[:, 0] == "1").astype(int) + (cells[:, 3] == "2").astype(int)
+    labels = ((signal + (rng.random(QUICK_CASES) < 0.2)) >= 1).astype(np.int64)
+    return cells, labels
 
-    With ``limit``, a fixed random subset of that many cases, in the order of the file.
-    """
+
+@cache
+def dataset(name: str, scale: str) -> Table:
+    """Return the cells and the 0/1 labels of a dataset: fetched, or made up when not ``full``."""
+    if scale != "full":
+        return made_up(name)
     table = fetch_data.load(name)
     cells = np.array(table.rows, dtype=object).reshape(len(table.rows), len(table.columns))
-    labels = np.array(table.labels, dtype=np.int64)
-    if limit is not None and limit < len(labels):
-        kept = np.sort(np.random.default_rng(0).choice(len(labels), size=limit, replace=False))
-        cells, labels = cells[kept], labels[kept]
-    return cells, labels
+    return cells, np.array(table.labels, dtype=np.int64)
 
 
 def confusion(truth: npt.NDArray[Any], predicted: npt.NDArray[Any]) -> Counts:
@@ -97,7 +111,8 @@ def fold_counts(
 ) -> dict[tuple[str, int], Counts]:
     """Fit every arm on the training part and count its answers on the held-out part.
 
-    The encoder is fitted on the training part alone; the arms share the encoded cases.
+    The training cases are visited in the order of ``train``. The encoder is fitted on the
+    training part alone; the arms share the encoded cases.
     """
     encoder = FeatureSetEncoder().fit(cells[train])
     cases_train = encoder.transform(cells[train])
@@ -111,22 +126,37 @@ def fold_counts(
     return counts
 
 
-def repetition(
-    name: str, set_name: str, seed: int, scale: str, limit: int | None
-) -> list[dict[str, Any]]:
-    """Return the lines of one repetition: ten folds, every arm on each."""
-    cells, labels = dataset(name, limit)
+def training_orders(
+    train: npt.NDArray[np.intp], seed: int, fold: int
+) -> dict[str, npt.NDArray[np.intp]]:
+    """Return the training cases of a fold in each order of :data:`ORDERS`.
+
+    The random order depends on the repetition, the fold and the set of cases, not on the order
+    in which the cases come in.
+    """
+    in_file_order = np.sort(train)
+    return {
+        "random": np.random.default_rng([seed, fold]).permutation(in_file_order),
+        "file": in_file_order,
+    }
+
+
+def repetition(name: str, set_name: str, seed: int, scale: str) -> list[dict[str, Any]]:
+    """Return the lines of one repetition: ten folds, both orders, every arm on each."""
+    cells, labels = dataset(name, scale)
     folds = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=seed)
     lines = []
     for fold, (train, test) in enumerate(folds.split(cells, labels)):
-        for (policy, epochs), (tp, fp, fn, tn) in fold_counts(cells, labels, train, test).items():
-            lines.append(
+        for order, ordered in training_orders(train, seed, fold).items():
+            counts = fold_counts(cells, labels, ordered, test)
+            lines += [
                 {
                     "scale": scale,
                     "dataset": name,
                     "set": set_name,
                     "seed": seed,
                     "fold": fold,
+                    "order": order,
                     "policy": policy,
                     "epochs": epochs,
                     "n_train": len(train),
@@ -136,7 +166,8 @@ def repetition(
                     "fn": fn,
                     "tn": tn,
                 }
-            )
+                for (policy, epochs), (tp, fp, fn, tn) in counts.items()
+            ]
     return lines
 
 
@@ -151,14 +182,20 @@ def _git(*arguments: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else "unknown"
 
 
+def uncommitted_changes() -> bool:
+    """Say whether the tree differs from its commit: a changed file, or one git does not know."""
+    return bool(_git("status", "--porcelain"))
+
+
 def provenance(scale: str, seconds: float) -> dict[str, Any]:
     """Say what produced the lines: sources, versions, machine, protocol constants."""
     manifest = fetch_data.read_manifest()
     return {
         "scale": scale,
         "commit": _git("rev-parse", "HEAD"),
-        "uncommitted_changes": bool(_git("status", "--porcelain", "--untracked-files=no")),
+        "uncommitted_changes": uncommitted_changes(),
         "hcbr": hcbr.__version__,
+        "extension_sha256": hashlib.sha256(Path(_core.__file__).read_bytes()).hexdigest(),
         "python": platform.python_version(),
         "numpy": np.__version__,
         "scipy": scipy.__version__,
@@ -168,6 +205,7 @@ def provenance(scale: str, seconds: float) -> dict[str, Any]:
         "datasets": {name: manifest["datasets"][name]["sha256"] for name in DATASETS},
         "policies": list(POLICIES),
         "epochs": list(EPOCHS),
+        "orders": list(ORDERS),
         "n_splits": N_SPLITS,
         "seeds": {
             key: list(value) for key, value in (QUICK_SEEDS if scale == "quick" else SEEDS).items()
@@ -184,20 +222,26 @@ def main(arguments: list[str] | None = None) -> int:
 
     scale = "quick" if options.quick else "full"
     seeds = QUICK_SEEDS if options.quick else SEEDS
-    limit = QUICK_CASES if options.quick else None
     output = options.output or HERE / ("results-quick" if options.quick else "results")
-    try:
-        fetch_data.fetch(DATASETS, check_only=True)
-    except fetch_data.DataError as error:
-        print(f"run: {error}", file=sys.stderr)
-        return 1
+    if not options.quick:
+        try:
+            fetch_data.fetch(DATASETS, check_only=True)
+        except fetch_data.DataError as error:
+            print(f"run: {error}", file=sys.stderr)
+            return 1
+        if (output / "folds.csv").exists():
+            print(f"run: {output / 'folds.csv'} is there; a run is not made twice", file=sys.stderr)
+            return 1
+        if uncommitted_changes():
+            print("run: the tree has uncommitted changes; commit them first", file=sys.stderr)
+            return 1
 
     started = time.perf_counter()
     lines = []
     for name in DATASETS:
         for set_name, set_seeds in seeds.items():
             for seed in set_seeds:
-                lines += repetition(name, set_name, seed, scale, limit)
+                lines += repetition(name, set_name, seed, scale)
         print(f"{name}: done after {time.perf_counter() - started:.0f} s", flush=True)
     seconds = time.perf_counter() - started
 

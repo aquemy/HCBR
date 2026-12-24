@@ -4,7 +4,8 @@
 
 Every number of the report and both decisions are computed here from the rule of the protocol;
 nothing in the report is written by hand. A run that is not the complete run of the protocol is
-refused, unless ``--allow-incomplete``, which marks the report as not being a result.
+refused, unless ``--allow-incomplete``, which marks the report as not being a result and puts it
+next to the lines it was made from.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 DATASETS = ("adult", "breast", "heart", "mushrooms", "phishing", "skin", "splice")
 POLICIES = ("all_cases", "same_class")
 EPOCHS = (0, 1, 5, 20)
+ORDERS = ("random", "file")
 N_SPLITS = 10
 SEEDS = {"noise": tuple(range(1000, 1020)), "decision": tuple(range(20))}
 #: A difference counts on a dataset when it is at least this many standard errors from zero...
@@ -68,15 +70,22 @@ def read_folds(path: Path) -> list[dict[str, Any]]:
 
 
 def repetitions(
-    lines: list[dict[str, Any]], seeds: dict[str, tuple[int, ...]] | None = SEEDS
+    lines: list[dict[str, Any]],
+    order: str,
+    seeds: dict[str, tuple[int, ...]] | None = SEEDS,
 ) -> tuple[Values, Values]:
-    """Return the MCC and the accuracy of each repetition: the mean over its ten folds.
+    """Return the MCC and the accuracy of each repetition of one order: the mean over its folds.
 
-    With ``seeds``, raise :class:`StudyError` unless the lines are exactly one line per dataset,
-    seed of each set, fold and arm of the protocol. With None, take the seeds that are there.
+    With ``seeds``, raise :class:`StudyError` unless the lines of that order are exactly one
+    line per dataset, seed of each set, fold and arm of the protocol. With None, take the seeds
+    that are there, which must be two per set at least.
     """
+    if {line["order"] for line in lines} - set(ORDERS):
+        raise StudyError("a line has an order that is not one of the protocol")
     folds: dict[tuple[str, str, int, str, int], dict[int, tuple[float, float]]] = defaultdict(dict)
     for line in lines:
+        if line["order"] != order:
+            continue
         key = (line["set"], line["dataset"], line["seed"], line["policy"], line["epochs"])
         if line["fold"] in folds[key]:
             raise StudyError(f"fold {line['fold']} appears twice for {key}")
@@ -90,6 +99,8 @@ def repetitions(
             set_name: tuple(sorted({key[2] for key in folds if key[0] == set_name}))
             for set_name in SEEDS
         }
+        if min(len(set_seeds) for set_seeds in seeds.values()) < 2:
+            raise StudyError("fewer than two repetitions in a set")
     expected = {
         (set_name, name, seed, policy, epochs)
         for set_name, set_seeds in seeds.items()
@@ -101,7 +112,8 @@ def repetitions(
     if set(folds) != expected:
         missing, extra = len(expected - set(folds)), len(set(folds) - expected)
         raise StudyError(
-            f"not the run of the protocol: {missing} repetitions missing, {extra} unexpected"
+            f"not the run of the protocol ({order} order): {missing} repetitions missing, "
+            f"{extra} unexpected"
         )
     for key, by_fold in folds.items():
         if sorted(by_fold) != list(range(N_SPLITS)):
@@ -201,46 +213,65 @@ def compare_arms(
     )
 
 
-def decide_policy(scores: Values) -> tuple[str, Comparison]:
-    """Step 1 of the protocol: ``same_class`` only if it is preferred, else ``all_cases``."""
-    comparison = compare_arms(
+def epochs_label(epochs: int) -> str:
+    """Name a level: ``1 epoch``, ``5 epochs``."""
+    return f"{epochs} epoch" if epochs == 1 else f"{epochs} epochs"
+
+
+def compare_levels(scores: Values, policy: str) -> dict[tuple[int, int], Comparison]:
+    """Compare every larger level with every smaller one under a policy: (larger, smaller)."""
+    return {
+        (larger, smaller): compare_arms(
+            scores,
+            [(policy, larger)],
+            [(policy, smaller)],
+            epochs_label(larger),
+            epochs_label(smaller),
+        )
+        for smaller in EPOCHS
+        for larger in EPOCHS
+        if larger > smaller
+    }
+
+
+def level_of(comparisons: dict[tuple[int, int], Comparison]) -> int:
+    """Step 1 of the protocol: the smallest level that no larger level is preferred to."""
+    for level in EPOCHS:
+        dominated = any(
+            comparison.preferred == epochs_label(larger)
+            for (larger, smaller), comparison in comparisons.items()
+            if smaller == level
+        )
+        if not dominated:
+            return level
+    raise AssertionError("unreachable: no level is larger than the largest")
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The two defaults and what they were decided on."""
+
+    policy: str
+    epochs: int
+    levels: dict[str, int]  #: the level of each policy
+    level_comparisons: dict[str, dict[tuple[int, int], Comparison]]
+    policies: Comparison  #: ``same_class`` at its level against ``all_cases`` at its level
+
+
+def decide(scores: Values) -> Decision:
+    """Apply the decision of the protocol."""
+    level_comparisons = {policy: compare_levels(scores, policy) for policy in POLICIES}
+    levels = {policy: level_of(level_comparisons[policy]) for policy in POLICIES}
+    policies = compare_arms(
         scores,
-        [("same_class", epochs) for epochs in EPOCHS],
-        [("all_cases", epochs) for epochs in EPOCHS],
+        [("same_class", levels["same_class"])],
+        [("all_cases", levels["all_cases"])],
         "same_class",
         "all_cases",
     )
-    return ("same_class" if comparison.preferred == "same_class" else "all_cases"), comparison
-
-
-def best_epochs(scores: Values, policy: str) -> int:
-    """Return the level with the highest mean MCC over the datasets (the smaller if equal)."""
-    means = {
-        epochs: float(
-            np.mean([np.mean(arms[policy, epochs]) for arms in scores["decision"].values()])
-        )
-        for epochs in EPOCHS
-    }
-    return max(EPOCHS, key=lambda epochs: (means[epochs], -epochs))
-
-
-def decide_epochs(scores: Values, policy: str) -> tuple[int, int, dict[int, Comparison]]:
-    """Step 2 of the protocol: the smallest level that the best level is not preferred to.
-
-    Returns the default, the best level, and the comparison of the best level with each other.
-    """
-    best = best_epochs(scores, policy)
-    comparisons = {
-        epochs: compare_arms(
-            scores, [(policy, best)], [(policy, epochs)], f"{best} epochs", f"{epochs} epochs"
-        )
-        for epochs in EPOCHS
-        if epochs != best
-    }
-    for epochs in EPOCHS:
-        if epochs == best or comparisons[epochs].preferred != f"{best} epochs":
-            return epochs, best, comparisons
-    raise AssertionError("unreachable: the best level is not preferred to itself")
+    # Step 2: ``same_class`` only if it is preferred; ``all_cases`` in every other case.
+    policy = "same_class" if policies.preferred == "same_class" else "all_cases"
+    return Decision(policy, levels[policy], levels, level_comparisons, policies)
 
 
 def _number(value: float) -> str:
@@ -269,11 +300,38 @@ def _comparison_table(comparison: Comparison) -> list[str]:
     return out
 
 
-def report(scores: Values, accuracies: Values, run: dict[str, Any], *, complete: bool) -> str:
-    """Write the report: the tables, the comparisons and the two decisions."""
-    policy, policy_comparison = decide_policy(scores)
-    epochs, best, epoch_comparisons = decide_epochs(scores, policy)
-    repetitions_per_set = len(next(iter(scores["decision"]["adult"].values())))
+def _arm_table(values: Values) -> list[str]:
+    out = [
+        "| dataset | " + " | ".join(f"{p}, {e}" for p in POLICIES for e in EPOCHS) + " |",
+        "|---|" + "---:|" * (len(POLICIES) * len(EPOCHS)),
+    ]
+    for name in DATASETS:
+        cells = [
+            f"{np.mean(values['decision'][name][p, e]):.4f} "
+            f"({np.std(values['decision'][name][p, e], ddof=1):.4f})"
+            for p in POLICIES
+            for e in EPOCHS
+        ]
+        out.append(f"| {name} | " + " | ".join(cells) + " |")
+    means = [
+        f"{np.mean([np.mean(values['decision'][name][p, e]) for name in DATASETS]):.4f}"
+        for p in POLICIES
+        for e in EPOCHS
+    ]
+    return [*out, "| **mean** | " + " | ".join(means) + " |", ""]
+
+
+def report(
+    by_order: dict[str, tuple[Values, Values]],
+    run: dict[str, Any],
+    *,
+    complete: bool,
+    source: str = "results/folds.csv",
+) -> str:
+    """Write the report: the two decisions, the comparisons behind them and the tables."""
+    scores, accuracies = by_order["random"]
+    decision = decide(scores)
+    repetitions_per_set = len(next(iter(scores["decision"][DATASETS[0]].values())))
     out = ["# Results: support policy and number of epochs", ""]
     if not complete:
         out += [
@@ -281,81 +339,114 @@ def report(scores: Values, accuracies: Values, run: dict[str, Any], *, complete:
             "> and only shows that the code works. Nothing below may be quoted.",
             "",
         ]
+    verdict = {
+        "same_class": "`same_class` at its level is preferred to `all_cases` at its level.",
+        "all_cases": "`all_cases` at its level is preferred to `same_class` at its level.",
+        None: "Neither policy, each at its level, is preferred to the other, and the protocol "
+        "keeps `all_cases` in that case.",
+    }[decision.policies.preferred]
     out += [
-        "Written by `analyze.py` from `results/folds.csv`; nothing here is edited by hand. The",
-        "question, the procedure and the rule applied below are in [PROTOCOL.md](PROTOCOL.md),",
-        "which was committed before the run.",
+        f"Written by `analyze.py` from `{source}`; nothing here is edited by hand. The question,",
+        "the procedure and the rule applied below are in [PROTOCOL.md](PROTOCOL.md), which was",
+        "committed before the run.",
         "",
         f"Run: commit `{run.get('commit', 'unknown')}`"
         f"{' with uncommitted changes' if run.get('uncommitted_changes') else ''}, hcbr "
-        f"{run.get('hcbr')}, Python {run.get('python')}, NumPy {run.get('numpy')}, scikit-learn "
+        f"{run.get('hcbr')} (extension SHA-256 `{str(run.get('extension_sha256'))[:16]}`), "
+        f"Python {run.get('python')}, NumPy {run.get('numpy')}, scikit-learn "
         f"{run.get('scikit_learn')}, {run.get('machine')}; {run.get('seconds')} s. "
         f"{repetitions_per_set} repetitions per set.",
         "",
+        "Unless a heading says otherwise, the training cases of a fold are in a random order,",
+        "drawn anew for each fold of each repetition.",
+        "",
         "## Decisions",
         "",
-        f"1. **Support policy: `{policy}`.** "
-        + (
-            "`same_class` is preferred to `all_cases` by the rule of the protocol."
-            if policy == "same_class"
-            else (
-                "`all_cases` is preferred to `same_class` by the rule of the protocol."
-                if policy_comparison.preferred == "all_cases"
-                else "Neither policy is preferred to the other by the rule of the protocol, "
-                "and the protocol keeps `all_cases` in that case."
-            )
-        ),
-        f"2. **Epochs: {epochs}.** Under `{policy}`, {best} epochs has the highest mean MCC over "
-        f"the datasets; {epochs} is the smallest level it is not preferred to.",
+        "1. **Epochs, for each policy.** The smallest level that no larger level is preferred to: "
+        + "; ".join(
+            f"{epochs_label(decision.levels[policy])} under `{policy}`" for policy in POLICIES
+        )
+        + ".",
+        f"2. **Policy.** {verdict}",
+        "",
+        f'**Defaults: `support_policy="{decision.policy}"`, `epochs={decision.epochs}`.**',
         "",
         "The MCC of these defaults is not an estimate of performance on new data: the defaults",
         "were chosen on these folds.",
         "",
-        "## Policy: `same_class` minus `all_cases`, averaged over the four epoch levels",
+        "## The two policies, each at its level",
         "",
-        *_comparison_table(policy_comparison),
-        "## Policy at each epoch level",
+        f"`same_class` with {epochs_label(decision.levels['same_class'])} against `all_cases` "
+        f"with {epochs_label(decision.levels['all_cases'])}.",
         "",
+        *_comparison_table(decision.policies),
     ]
+    for policy in POLICIES:
+        out += [f"## Epochs under `{policy}`: every larger level against every smaller one", ""]
+        for comparison in decision.level_comparisons[policy].values():
+            out += [
+                f"### {comparison.a} against {comparison.b}",
+                "",
+                *_comparison_table(comparison),
+            ]
+    out += ["## The two policies at the same level, for the record", ""]
     for level in EPOCHS:
-        out += [f"### {level} epochs", ""]
+        out += [f"### {epochs_label(level)}", ""]
         out += _comparison_table(
             compare_arms(
                 scores, [("same_class", level)], [("all_cases", level)], "same_class", "all_cases"
             )
         )
-    out += [f"## Epochs under `{policy}`: the best level against each other level", ""]
-    for comparison in epoch_comparisons.values():
-        out += [f"### {comparison.a} against {comparison.b}", "", *_comparison_table(comparison)]
-    other = next(p for p in POLICIES if p != policy)
-    out += [f"## Epochs under `{other}`, for the record", ""]
-    for comparison in decide_epochs(scores, other)[2].values():
-        out += [f"### {comparison.a} against {comparison.b}", "", *_comparison_table(comparison)]
-
+    out += ["### Average of the four levels", ""]
+    out += _comparison_table(
+        compare_arms(
+            scores,
+            [("same_class", level) for level in EPOCHS],
+            [("all_cases", level) for level in EPOCHS],
+            "same_class",
+            "all_cases",
+        )
+    )
     for title, values in (("MCC", scores), ("Accuracy", accuracies)):
         out += [
             f"## {title} of each arm",
             "",
             "Mean over the repetitions of the decision set, with the standard deviation over",
-            "those repetitions in brackets.",
+            "those repetitions in brackets. Columns: policy, epochs.",
             "",
-            "| dataset | " + " | ".join(f"{p}, {e}" for p in POLICIES for e in EPOCHS) + " |",
-            "|---|" + "---:|" * (len(POLICIES) * len(EPOCHS)),
+            *_arm_table(values),
         ]
-        for name in DATASETS:
-            cells = [
-                f"{np.mean(values['decision'][name][p, e]):.4f} "
-                f"({np.std(values['decision'][name][p, e], ddof=1):.4f})"
-                for p in POLICIES
-                for e in EPOCHS
-            ]
-            out.append(f"| {name} | " + " | ".join(cells) + " |")
-        means = [
-            f"{np.mean([np.mean(values['decision'][name][p, e]) for name in DATASETS]):.4f}"
+    file_scores = by_order["file"][0]
+    out += [
+        "## Training cases in the order of the file, for the record",
+        "",
+        "The same folds, with the training cases of each fold in the order of the dataset file.",
+        "These numbers decide nothing: an order that is the same in every repetition is not",
+        "sampled, so its effect cannot be told from that of the arms.",
+        "",
+        "### MCC of each arm, order of the file",
+        "",
+        *_arm_table(file_scores),
+        "### MCC in the order of the file minus MCC in random orders",
+        "",
+        "Mean over the repetitions of the decision set.",
+        "",
+        "| dataset | " + " | ".join(f"{p}, {e}" for p in POLICIES for e in EPOCHS) + " |",
+        "|---|" + "---:|" * (len(POLICIES) * len(EPOCHS)),
+    ]
+    for name in DATASETS:
+        cells = [
+            _number(
+                float(
+                    np.mean(file_scores["decision"][name][p, e])
+                    - np.mean(scores["decision"][name][p, e])
+                )
+            )
             for p in POLICIES
             for e in EPOCHS
         ]
-        out += ["| **mean** | " + " | ".join(means) + " |", ""]
+        out.append(f"| {name} | " + " | ".join(cells) + " |")
+    out.append("")
     return "\n".join(out)
 
 
@@ -363,7 +454,7 @@ def main(arguments: list[str] | None = None) -> int:
     """Run the command line. Returns the exit code."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--results", type=Path, default=HERE / "results")
-    parser.add_argument("--output", type=Path, default=None, help="default: RESULTS.md here")
+    parser.add_argument("--output", type=Path, default=None, help="where the report goes")
     parser.add_argument(
         "--allow-incomplete", action="store_true", help="report a run that is not the protocol's"
     )
@@ -372,19 +463,16 @@ def main(arguments: list[str] | None = None) -> int:
         lines = read_folds(options.results / "folds.csv")
         run = json.loads((options.results / "run.json").read_text(encoding="utf-8"))
         complete = run.get("scale") == "full" and all(line["scale"] == "full" for line in lines)
-        if options.allow_incomplete:
-            scores, accuracies = repetitions(lines, seeds=None)
-            complete = False
-        elif not complete:
+        if not complete and not options.allow_incomplete:
             raise StudyError("these lines are not marked as the full run of the protocol")
-        else:
-            scores, accuracies = repetitions(lines)
+        seeds = SEEDS if complete else None
+        by_order = {order: repetitions(lines, order, seeds) for order in ORDERS}
     except (StudyError, OSError) as error:
         print(f"analyze: {error}", file=sys.stderr)
         return 1
-    default = HERE / ("RESULTS.md" if complete else "results-quick/RESULTS.md")
-    output = options.output or default
-    output.write_text(report(scores, accuracies, run, complete=complete) + "\n", encoding="utf-8")
+    output = options.output or (HERE / "RESULTS.md" if complete else options.results / "RESULTS.md")
+    text = report(by_order, run, complete=complete, source=f"{options.results.name}/folds.csv")
+    output.write_text(text + "\n", encoding="utf-8")
     print(f"report -> {output}")
     return 0
 

@@ -1,7 +1,8 @@
 # Protocol: which support policy and how many epochs by default
 
-Written and committed before any run of `run.py` with the seeds named below. The commit that adds
-this file contains no result.
+Written and committed before any run of `run.py` with the seeds named below. The first version
+is commit `e2717a5`; it was amended once, after the independent review of the code and before
+any such run. [Amendments](#amendments), at the end, says what changed and why.
 
 ## Question
 
@@ -47,18 +48,37 @@ splice, fetched and verified by `tools/fetch_data.py`, all cases, positive class
 says. Each is read as a table of text cells by `fetch_data.load`: a value is a category, nothing
 is binned or scaled, and a cell without a value gives no feature.
 
+Properties of these files that bear on what the numbers mean (measured during the review, on
+folds drawn with seeds that are not those of this protocol):
+
+- **Order.** Mushrooms, breast and skin are not in random order: on mushrooms the share of
+  positive cases is about 0.1 in the first tenths of the file and about 0.8 in the later ones.
+  Adult, heart, phishing and splice look randomly ordered. No file is sorted by class.
+- **Repeated rows.** A held-out case often has an identical row in its training part: about
+  87 % of them on skin, 68 % on phishing, 40 % on breast, 33 % on adult, 9 % on splice, none on
+  heart and mushrooms. On skin and phishing a held-out score is therefore close to a
+  training-set score. Adult has 1,061 distinct rows that occur with both labels.
+- **Numbers as categories.** Heart's age, blood pressure and cholesterol, and skin's three colour
+  channels, are numbers treated as unordered categories (144 distinct cholesterol values in 270
+  cases). `n_bins` exists for such columns and is not used here: the study is about the two
+  defaults named above, with every other setting at its default.
+
 ## Arms
 
 Eight arms: support policy in {`all_cases`, `same_class`} times epochs in {0, 1, 5, 20}.
-Everything else is the default of `HCBRClassifier` at the commit of this protocol: cases visited
-in the order given, decision rule with all thresholds at 0, `random_state=0`.
+Everything else is the default of `HCBRClassifier` at the commit of the run: cases visited in the
+order they are given, decision rule with all thresholds at 0, `random_state=0`.
 
 ## Procedure
 
 - **Folds.** Stratified 10-fold cross-validation, shuffled, `StratifiedKFold(n_splits=10,
   shuffle=True, random_state=seed)`. One seed is one repetition: ten fits per arm. Every arm sees
   the same folds.
-- **Training order.** The training cases of a fold are given in the order of the dataset file.
+- **Training order.** The training algorithm depends on the order of the cases, so the order is
+  part of the repetition: the training cases of a fold are given in a random order, drawn from
+  `numpy.random.default_rng([seed, fold])`, the same for the eight arms. The decision is taken
+  on these runs alone. Every fold is also run with its training cases in the order of the file;
+  those numbers are reported next to the others and decide nothing.
 - **Encoding.** `FeatureSetEncoder` is fitted on the training part of each fold only, and the
   held-out part is encoded with it. The eight arms of a fold share the encoded cases. A test of
   the runner checks that this gives the predictions `HCBRClassifier` gives when it does the
@@ -71,12 +91,14 @@ in the order given, decision rule with all thresholds at 0, `random_state=0`.
     varies from one repetition to the next;
   - *decision set*, seeds 0 to 19: used only for the means the decision is taken on.
 
-  Both sets resample the folds of the same seven datasets; they are independent in the fold
-  assignment and in nothing else.
-- **Scale.** Only the full run counts: 7 datasets, 8 arms, 40 repetitions, 10 folds, which is
-  22,400 fits. `run.py --quick` exists to test the code path: a few hundred cases per dataset, two
-  repetitions per set, and seeds of its own (9000, 9001 and 9100, 9101), so that no seed of this
-  protocol is used before the review below. Its output is marked as such and is never reported.
+  Both sets draw the folds and the orders anew on the same seven datasets; they are independent
+  in those two things and in nothing else.
+- **Scale.** Only the full run counts: 7 datasets, 8 arms, 2 orders, 40 repetitions, 10 folds,
+  which is 44,800 fits. `run.py --quick` exists to test the code path: it runs on made-up tables,
+  never on a dataset, with seeds of its own. Its output is marked as such and is never reported.
+- **Provenance.** The run is made from a commit with no uncommitted change, with the extension
+  compiled from that commit; the commit and the SHA-256 of the compiled extension are recorded
+  with the results.
 
 ## Comparisons
 
@@ -103,23 +125,23 @@ neither is preferred.
 
 ## Decision
 
-1. **Policy.** The difference compared is `same_class` minus `all_cases`, averaged over the four
-   epoch levels within each repetition. If `same_class` is preferred, it becomes the default.
-   In every other case the default is `all_cases`: it is the form the paper's worked example and
+1. **Epochs, for each policy.** Under a policy, a level is *dominated* when some larger level is
+   preferred to it. The level of the policy is the smallest level that is not dominated (the
+   largest level never is). Fewer epochs are chosen at equal merit because training has no
+   convergence guarantee.
+2. **Policy.** `same_class` at its level is compared with `all_cases` at its level. If
+   `same_class` is preferred, the defaults are `same_class` and its level. In every other case
+   they are `all_cases` and its level: `all_cases` is the form the paper's worked example and
    matrix form describe, and it was the provisional default before this study. Whether
    `all_cases` is itself preferred, or the comparison is unresolved, is reported either way.
-2. **Epochs**, under the policy chosen in step 1. Let `best` be the epoch level with the highest
-   mean MCC over the seven datasets in the decision set (the smaller level in case of equality).
-   The default is the smallest level that `best` is not preferred to. Fewer epochs are preferred
-   at equal merit because training has no convergence guarantee.
 
-The comparison of the two policies at each epoch level, and of every epoch level with `best`
-under each policy, is reported in full, whatever the outcome.
+The comparison of every pair of levels under each policy, and of the two policies at each level
+and on the average of the four levels, is reported in full, whatever the outcome.
 
 ## What will be reported
 
 - For each dataset and arm: mean MCC and mean accuracy over the decision set, with the standard
-  deviation over its repetitions.
+  deviation over its repetitions, for the random orders and for the order of the file.
 - For each comparison: `mean`, `sigma`, `z` and whether it is resolved, per dataset; `W_A`,
   `W_B` and `macro`.
 - The two decisions and the rule that produced each.
@@ -134,3 +156,49 @@ estimate of performance on new data, since the defaults were chosen on these fol
   with the seeds above.
 - The results and the verdict are reviewed by a reviewer who did not produce them before the
   defaults are changed.
+
+## Amendments
+
+### After the review of the code, before any run
+
+The first version of this protocol (commit `e2717a5`) and its code were reviewed by a reviewer who
+did not write them. The code did what the protocol said; the reviewer's objections were to the
+protocol. No run with the seeds of this protocol had been made, and none was made before this
+amendment was committed.
+
+What changed, and why:
+
+1. **Training order is drawn at random for each fold** instead of being the order of the file.
+   With the order of the file, every repetition trained on about 90 % of the same file in the
+   same order, so `sigma` held no variation due to order, while the order moves the result of
+   training by far more than the folds do: on mushrooms, by about 0.18 MCC against a fold-to-fold
+   `sigma` of about 0.001. A default chosen that way would have been a property of how seven
+   files happen to be sorted. The order of the file is still run and reported.
+2. **Epochs are chosen under each policy, and the policies are compared at their own levels.**
+   The first version chose the policy on the average of the four levels, then the epochs under
+   it, and could return a pair that another arm beats on every dataset.
+3. **The level of a policy is the smallest level that no larger level is preferred to.** The
+   first version compared each level with the best one only; since "preferred" is not
+   transitive, it could return 0 epochs when 1 epoch was preferred to 0.
+4. **`--quick` runs on made-up tables.** It ran on up to 400 cases of each dataset, which is all
+   of heart.
+5. **Provenance** is checked by the runner, and the properties of the data listed under
+   [Data](#data) are stated.
+
+What had been seen between the first version and this amendment, in addition to the list at the
+top:
+
+- The output of one `--quick` run of the first version (seeds 9000, 9001, 9100, 9101; all of
+  heart, 400 cases of each other dataset, order of the file) was on disk. Its author read the
+  first four lines of the report, which hold no number; the reviewer may have read all of it.
+- The reviewer's own runs on the seven datasets, with fold seeds 5000 to 5007 and order seeds
+  6000 to 6005. What was reported from them, and so known when this amendment was written: the
+  size of the shift between the order of the file and random orders for the trained levels
+  against 0 epochs (largest per dataset: mushrooms 0.18, heart 0.061, skin 0.039, phishing
+  0.032, splice 0.021, breast 0.014, adult 0.008), in how many random orders the sign of that
+  difference is reversed, that the comparison of the two policies shifts by at most 0.008, and
+  the fold-to-fold `sigma` of some differences. Which arm is ahead was not reported.
+
+So the rule above was rewritten knowing that training is sensitive to order and roughly how
+much, and not knowing the direction of any comparison under random orders.
+
