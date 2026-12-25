@@ -1,22 +1,25 @@
-"""Votes of stored cases, each weighted by a function of what it shares with the case to answer.
+"""Reads of stored cases, by what each shares with the case to answer.
 
 A case is a set of cells. For a case to answer and a stored case, ``k`` is the number of cells
-they share: the *level* of the stored case. A stored case of class 1 adds ``phi(k)`` to ``V1``,
-one of class 0 adds it to ``V0``, and the score of the case to answer is ``log V1 - log V0``.
+they share: the *level* of the stored case. Two cases that share ``k`` cells share ``C(k, d)``
+sets of ``d`` cells, and a profile ``phi`` adds these up to an order:
 
-Two cases that share ``k`` cells share ``C(k, d)`` sets of ``d`` cells, so the shape of ``phi``
-sets the order of the interactions a vote can express:
-
-    kv1   phi(k) = C(k, 1) = k                      sums over single cells, as HCBR does today
+    kv1   phi(k) = C(k, 1) = k                      single cells, as HCBR does today
     kv2   phi(k) = C(k, 1) + rho C(k, 2)            and pairs of cells
     kv3   phi(k) = ... + rho^2 C(k, 3)              and triples
     kvA   phi(k) = sum over d of rho^(d-1) C(k, d)  every order: ((1 + rho)^k - 1) / rho
 
-At ``rho = 0`` each of them is ``kv1``. ``knn`` is the plain rival: the share of class 1 among
-the stored cases that share the most cells.
+At ``rho = 0`` each of them is ``kv1``.
 
-A vote depends on the levels only through how many stored cases of each class sit at each
-level, so one count per case to answer serves every profile and every ``rho``.
+``kernel`` is ``phi`` as a kernel between cases. With a strength solved for each stored case,
+the profile is the order of the interactions the score can express.
+
+``scores`` is a vote: a stored case of class 1 adds ``phi(k)`` to ``V1``, one of class 0 adds
+it to ``V0``, and the score is ``log V1 - log V0``. With no strength solved the profile says
+only how much more a near stored case counts than a far one. ``knn`` is the plain rival: the
+share of class 1 among the stored cases that share the most cells. A vote depends on the levels
+only through how many stored cases of each class sit at each level, so one count per case to
+answer serves every profile and every ``rho``.
 """
 
 from __future__ import annotations
@@ -154,14 +157,11 @@ class Profiles:
         return self._table[:, : top + 1]
 
 
-def counts(
-    level: Levels, classes: npt.NDArray[np.int8], skip: npt.NDArray[np.int64] | None
-) -> tuple[Floats, int]:
+def counts(level: Levels, classes: npt.NDArray[np.int8]) -> tuple[Floats, int]:
     """Count, for each case to answer, the stored cases of each class at each level.
 
-    ``level[r, i]``: the level of stored case ``i`` for case ``r``. ``skip[r]``: a stored case
-    not to count for case ``r``, which is how a stored case is answered without itself.
-    Returns the counts, of shape (cases, 2, levels), and the level of their first column.
+    ``level[r, i]``: the level of stored case ``i`` for case ``r``. Returns the counts, of shape
+    (cases, 2, levels), and the level of their first column.
     """
     rows = level.shape[0]
     low = int(level.min())
@@ -169,9 +169,6 @@ def counts(
     slot = classes.astype(np.int64)[None, :] + 2 * np.arange(rows, dtype=np.int64)[:, None]
     flat = (level - low) + width * slot
     counted = np.bincount(flat.ravel(), minlength=2 * width * rows).reshape(rows, 2, width)
-    if skip is not None:
-        at = np.arange(rows)
-        counted[at, classes[skip], level[at, skip] - low] -= 1
     return counted.astype(np.float64), low
 
 
@@ -222,13 +219,11 @@ def _log_votes(counted: Floats, profiles: Floats) -> Floats:
     return result
 
 
-def _neighbour_scores(counted: Floats, neighbours: int, back: Floats | None = None) -> Floats:
+def _neighbour_scores(counted: Floats, neighbours: int) -> Floats:
     """Return the share of class 1 among the ``neighbours`` stored cases of the highest levels.
 
     The stored cases of the last level taken count for the share of them that is needed. A case
-    to answer with fewer stored cases than ``neighbours`` takes them all. ``back``, of shape
-    (cases, 2): what the neighbours of each class count for, when the case is a stored case
-    answered without itself.
+    to answer with fewer stored cases than ``neighbours`` takes them all.
     """
     total = counted.sum(axis=1)
     above = np.cumsum(total[:, ::-1], axis=1)[:, ::-1]  # stored cases at this level or higher
@@ -241,57 +236,35 @@ def _neighbour_scores(counted: Floats, neighbours: int, back: Floats | None = No
     higher_positive = np.concatenate([positive, zeros], axis=1)[rows, last + 1]
     here = total[rows, last]
     part = np.divide(wanted - higher, here, out=np.zeros(len(rows)), where=here > 0)
-    ones = higher_positive + part * counted[rows, 1, last]
-    zeros_ = wanted - ones
-    if back is not None:
-        ones, zeros_ = ones * back[:, 1], zeros_ * back[:, 0]
-    both = ones + zeros_
-    share = np.divide(ones, both, out=np.full(len(rows), 0.5), where=both > 0)
-    # Rounded: scaled back, two cases with the same neighbours differ in the last digits.
+    taken = higher_positive + part * counted[rows, 1, last]
+    share = np.divide(taken, wanted, out=np.full(len(rows), 0.5), where=wanted > 0)
+    # Rounded, so that two cases with the same neighbours get the same share in any batch.
     result: Floats = np.round(share, DECIMALS)
     return result
 
 
-def scores(
-    level: Levels,
-    classes: npt.NDArray[np.int8],
-    profiles: Profiles,
-    skip: npt.NDArray[np.int64] | None = None,
-) -> Floats:
+def scores(level: Levels, classes: npt.NDArray[np.int8], profiles: Profiles) -> Floats:
     """Score cases to answer with every setting; returns shape (cases, settings).
 
     A vote scores ``log V1 - log V0``, to be compared with 0. A class none of whose stored cases
     shares a cell with the case to answer votes ``exp(EMPTY)`` times its number of stored cases
     plus one: a case that shares nothing with any stored case gets the odds of the classes.
     ``knn`` scores a share of class 1, to be compared with one half.
-
-    With ``skip``, case ``r`` is the stored case ``skip[r]`` and is answered by the others, the
-    stored cases of its own class each counted ``n / (n - 1)`` times for the ``n`` of that class.
     """
     result = np.zeros((level.shape[0], len(profiles.settings)))
-    if level.shape[0] == 0:
+    if level.shape[1] == 0:  # no stored case: nothing to say
+        result[:, profiles.neighbours] = 0.5
+    if 0 in level.shape:
         return result
-    counted, low = counts(level, classes, skip)
+    counted, low = counts(level, classes)
     table = profiles.up_to(low + counted.shape[2] - 1)[:, low:]
     votes = _log_votes(counted, table)
-    back = None
-    if skip is not None:
-        # The class of a case answered without itself has one stored case fewer than when
-        # another case is answered. What its stored cases count for is scaled back to its full
-        # number of cases: without that, a read that barely tells one stored case from another
-        # ranks the cases by the class they lost a case in.
-        of_class = np.bincount(classes, minlength=2).astype(np.float64)
-        own = classes[skip]
-        rows = np.arange(level.shape[0])
-        back = np.ones((level.shape[0], 2))
-        back[rows, own] = of_class[own] / np.maximum(of_class[own] - 1.0, 1.0)
-        votes += np.log(back)[:, :, None]
     floor = EMPTY + np.log(counted.sum(axis=2) + 1.0)
     votes = np.where(np.isfinite(votes), votes, floor[:, :, None])
     # Rounded, so that two cases with the same levels get the same score in any batch.
     result[:, profiles.votes] = np.round(votes[:, 1, :] - votes[:, 0, :], DECIMALS)
     for j in profiles.neighbours:
-        result[:, j] = _neighbour_scores(counted, int(profiles.settings[j].value), back)
+        result[:, j] = _neighbour_scores(counted, int(profiles.settings[j].value))
     return result
 
 

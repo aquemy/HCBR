@@ -97,39 +97,26 @@ def test_the_settings_go_from_the_simplest() -> None:
 
 
 def exact_scores(
-    level: np.ndarray, classes: np.ndarray, settings: list[kernel.Setting], skip: np.ndarray | None
+    level: np.ndarray, classes: np.ndarray, settings: list[kernel.Setting]
 ) -> np.ndarray:
     result = np.empty((level.shape[0], len(settings)))
     for r in range(level.shape[0]):
-        keep = np.ones(level.shape[1], dtype=bool)
-        if skip is not None:
-            keep[skip[r]] = False
-        levels, of = level[r][keep], classes[keep]
+        levels = level[r]
         for j, setting in enumerate(settings):
             if setting.profile == "knn":
                 k = min(int(setting.value), len(levels))
                 last = np.sort(levels)[::-1][k - 1]
                 above, here = levels > last, levels == last
                 part = (k - above.sum()) / here.sum()
-                ones = of[above].sum() + part * of[here].sum()
-                back = [1.0, 1.0]
-                if skip is not None:
-                    own = int(classes[skip[r]])
-                    n = int((classes == own).sum())
-                    back[own] = n / max(n - 1, 1)
-                counted = ones * back[1] + (k - ones) * back[0]
-                result[r, j] = round(ones * back[1] / counted, kernel.DECIMALS)
+                share = (classes[above].sum() + part * classes[here].sum()) / k
+                result[r, j] = round(share, kernel.DECIMALS)
                 continue
             rho = Fraction(setting.value).limit_denominator(10**6)
             votes = [Fraction(0), Fraction(0)]
-            for k, c in zip(levels.tolist(), of.tolist(), strict=True):
+            for k, c in zip(levels.tolist(), classes.tolist(), strict=True):
                 votes[c] += phi(setting.profile, rho, k)
-            if skip is not None:
-                own = int(classes[skip[r]])
-                n = int((classes == own).sum())
-                votes[own] *= Fraction(n, max(n - 1, 1))
             logs = [
-                log_of(v) if v else kernel.EMPTY + math.log(int((of == c).sum()) + 1)
+                log_of(v) if v else kernel.EMPTY + math.log(int((classes == c).sum()) + 1)
                 for c, v in enumerate(votes)
             ]
             result[r, j] = logs[1] - logs[0]
@@ -137,17 +124,15 @@ def exact_scores(
 
 
 @pytest.mark.parametrize("top", [2, 30, 400])
-@pytest.mark.parametrize("skipping", [False, True])
-def test_the_scores_are_the_votes_in_exact_arithmetic(top: int, skipping: bool) -> None:
-    rng = np.random.default_rng([top, skipping])
+def test_the_scores_are_the_votes_in_exact_arithmetic(top: int) -> None:
+    rng = np.random.default_rng([top, 1])
     settings = kernel.settings()
-    for _ in range(6):
+    for _ in range(12):
         n, rows = int(rng.integers(3, 30)), int(rng.integers(1, 5))
         level = rng.integers(0, top + 1, size=(rows, n))
         classes = rng.integers(0, 2, size=n).astype(np.int8)
-        skip = rng.integers(0, n, size=rows) if skipping else None
-        got = kernel.scores(level, classes, kernel.Profiles(settings), skip)
-        want = exact_scores(level, classes, settings, skip)
+        got = kernel.scores(level, classes, kernel.Profiles(settings))
+        want = exact_scores(level, classes, settings)
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
 
 
@@ -167,13 +152,21 @@ def test_a_class_without_a_stored_case_votes_nothing_where_the_weights_overflow(
     rng = np.random.default_rng(31)
     level = rng.integers(1_000, 3_000, size=(3, 20))
     classes = np.ones(20, dtype=np.int8)
-    classes[4] = 0  # the one stored case of class 0, not counted for any of the cases
     setting = kernel.Setting("kvA", "rho=100.0", 100.0)
-    skip = np.full(3, 4)
-    got = kernel.scores(level, classes, kernel.Profiles([setting]), skip)[:, 0]
-    weight = np.delete(level, 4, axis=1) * math.log(101.0)
+    got = kernel.scores(level, classes, kernel.Profiles([setting]))[:, 0]
+    weight = level * math.log(101.0)
     want = logsumexp(weight, axis=1) - math.log(100.0) - kernel.EMPTY - math.log(0 + 1)
     np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
+def test_no_stored_case_and_no_case_to_answer_give_no_score() -> None:
+    profiles = kernel.Profiles(kernel.settings())
+    none = kernel.scores(np.zeros((3, 0), dtype=np.int64), np.zeros(0, dtype=np.int8), profiles)
+    assert none.shape == (3, len(profiles.settings))
+    assert (none[:, profiles.votes] == 0).all()
+    assert (none[:, profiles.neighbours] == 0.5).all()
+    empty = kernel.scores(np.zeros((0, 4), dtype=np.int64), np.zeros(4, dtype=np.int8), profiles)
+    assert empty.shape == (0, len(profiles.settings))
 
 
 def test_a_case_that_shares_nothing_gets_the_odds_of_the_classes() -> None:
@@ -189,46 +182,6 @@ def test_a_class_that_shares_nothing_loses_to_any_class_that_shares() -> None:
     level = np.array([[1, 0, 0], [3, 0, 0]], dtype=np.int64)
     got = kernel.scores(level, classes, kernel.Profiles([kernel.Setting("kvA", "", 1.0)]))[:, 0]
     assert got[1] > got[0] > 500
-
-
-def test_answering_without_a_stored_case_scales_its_class_back_to_all_its_cases() -> None:
-    rng = np.random.default_rng(4)
-    level = rng.integers(0, 12, size=(5, 9))
-    classes = np.array([0, 1, 1, 0, 1, 0, 1, 1, 0], dtype=np.int8)
-    settings = kernel.settings()
-    profiles = kernel.Profiles(settings)
-    skip = np.array([0, 3, 8, 3, 5])
-    got = kernel.scores(level, classes, profiles, skip)
-    votes = [j for j, setting in enumerate(settings) if setting.profile != "knn"]
-    others = [j for j, setting in enumerate(settings) if setting.profile == "knn"]
-    for r in range(5):
-        keep = np.arange(9) != skip[r]
-        removed = kernel.scores(level[r : r + 1, keep], classes[keep], profiles)[0]
-        own = int(classes[skip[r]])
-        n = int((classes == own).sum())
-        back = math.log(n / (n - 1)) * (1 if own else -1)
-        np.testing.assert_allclose(got[r, votes], removed[votes] + back, rtol=0, atol=2e-9)
-        # A neighbour of the class of the case counts for more than one of the other class.
-        up = np.sign(got[r, others] - removed[others])
-        assert set(up.tolist()) <= {0.0, 1.0 if own else -1.0}
-
-
-def test_a_flat_profile_does_not_rank_the_stored_cases_by_their_class() -> None:
-    # Every stored case shares the same number of cells with every other: nothing to learn.
-    classes = (np.arange(40) % 4 == 0).astype(np.int8)
-    level = np.full((40, 40), 7, dtype=np.int64)
-    profiles = kernel.Profiles(
-        [
-            kernel.Setting("kv1", "", 0.0),
-            kernel.Setting("kvA", "", 1.0),
-            kernel.Setting("knn", "k=10", 10),
-            kernel.Setting("knn", "k=39", 39),
-            kernel.Setting("knn", "k=3000", 3000),
-        ]
-    )
-    got = kernel.scores(level, classes, profiles, np.arange(40))
-    for j in range(5):
-        assert np.ptp(got[:, j]) == 0.0, j
 
 
 def test_two_cases_with_the_same_levels_get_the_same_score_in_any_batch() -> None:
@@ -540,28 +493,44 @@ def test_each_read_chooses_its_setting_on_the_stored_cases_alone() -> None:
     }
 
 
-def test_a_counted_read_chooses_the_setting_that_answers_the_stored_cases_best() -> None:
+def test_a_counted_read_chooses_the_setting_that_answers_held_out_stored_cases_best() -> None:
     rng = np.random.default_rng(14)
     train, labels = xor_table(rng, 120, 2)
     test, _ = xor_table(rng, 10, 2)
     answers = methods.set_reads(train, labels, test)
     level = kernel.set_levels(train, train, np.ones(train.shape[1], dtype=np.int64))["s"]
-    settings = [s for s in kernel.settings() if s.profile == "kvA"]
-    of_class = np.bincount(labels, minlength=2)
-    areas = []
-    for setting in settings:
-        score = []
-        for r in range(len(labels)):
-            removed = kernel.scores(
-                np.delete(level[r : r + 1], r, axis=1),
-                np.delete(labels, r),
-                kernel.Profiles([setting]),
-            )[0, 0]
-            n = int(of_class[labels[r]])
-            back = math.log(n / (n - 1)) * (1 if labels[r] else -1)
-            score.append(round(removed + back, kernel.DECIMALS))
-        areas.append(roc_auc_score(labels, score))
-    assert answers["s_kvA"].choice == settings[int(np.argmax(areas))].choice
+    part = methods.choice_folds(labels)
+    for profile, arm in (("kvA", "s_kvA"), ("knn", "s_knn"), ("kv2", "s_kv2")):
+        settings = [s for s in kernel.settings() if s.profile == profile]
+        areas = np.zeros(len(settings))
+        for fold in range(methods.CHOICE_FOLDS):
+            mine, others = part == fold, part != fold
+            scored = kernel.scores(
+                level[np.ix_(mine, others)], labels[others], kernel.Profiles(settings)
+            )
+            areas += [roc_auc_score(labels[mine], scored[:, j]) for j in range(len(settings))]
+        assert answers[arm].choice == settings[int(np.argmax(areas))].choice, arm
+
+
+def test_a_counted_read_finds_nothing_to_choose_on_in_noise() -> None:
+    # Chosen on held-out stored cases, no setting looks better than chance on labels of noise.
+    rng = np.random.default_rng(22)
+    cases = sp.csr_array((rng.random((900, 12)) < 0.5).astype(np.int64))
+    labels = rng.integers(0, 2, size=900).astype(np.int8)
+    level = kernel.set_levels(cases, cases, np.ones(12, dtype=np.int64))["s"]
+    part = methods.choice_folds(labels)
+    settings = kernel.settings()
+    areas = np.zeros(len(settings))
+    for fold in range(methods.CHOICE_FOLDS):
+        mine, others = part == fold, part != fold
+        scored = kernel.scores(
+            level[np.ix_(mine, others)], labels[others], kernel.Profiles(settings)
+        )
+        areas += [
+            roc_auc_score(labels[mine], scored[:, j]) / methods.CHOICE_FOLDS
+            for j in range(len(settings))
+        ]
+    assert np.abs(areas - 0.5).max() < 0.06
 
 
 def test_the_reads_store_the_first_cases_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -631,9 +600,14 @@ def test_the_solved_strengths_are_a_ridge_regression_at_the_setting_that_held_ou
     assert read.offset == pytest.approx(target.mean())
     want = np.linalg.solve(gram + read.penalty * np.eye(n), target - target.mean())
     np.testing.assert_allclose(read.strength, want, rtol=1e-8, atol=1e-10)
-    np.testing.assert_allclose(read.scores(level), target.mean() + gram @ want, rtol=1e-8)
-    # A case that shares nothing with any stored case is scored the mean of the classes.
-    np.testing.assert_allclose(read.scores(np.zeros((1, n), dtype=np.int64)), target.mean())
+    np.testing.assert_allclose(read.scores(level), gram @ want, rtol=1e-7, atol=1e-12)
+    np.testing.assert_array_equal(
+        read.answers(read.scores(level)), target.mean() + read.scores(level) > 0
+    )
+    # A case that shares nothing with any stored case is answered the more frequent class.
+    nothing = read.scores(np.zeros((1, n), dtype=np.int64))
+    assert nothing.tolist() == [0.0]
+    assert read.answers(nothing).tolist() == [int(target.mean() > 0)]
 
 
 def test_a_solved_read_of_one_order_has_no_rho() -> None:
@@ -781,6 +755,7 @@ def test_every_arm_answers_a_table() -> None:
     assert answers["gbt_tuned"].choice.startswith("setting=")
     assert answers["gbt_add"].choice.startswith("trees=")
     assert answers["gbt_add_3k"].choice.startswith("trees=")
+    assert answers["gbt_tuned_3k"].choice.startswith("setting=")
     # Fewer rows than the smallest store: the reads of the small store are those of the large.
     for family, profile in methods.SMALL_VOTES:
         np.testing.assert_array_equal(
@@ -839,16 +814,33 @@ def test_the_reads_of_a_table_see_the_first_training_rows_as_stored_cases(
     np.testing.assert_array_equal(got["tw_kvA_ridge"].score, want)
 
 
-def test_the_additive_trees_of_the_stored_rows_see_those_rows_alone(
+def test_the_trees_of_the_stored_rows_see_those_rows_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     train, labels, test, _ = quick_table()
     monkeypatch.setattr(methods, "SMALL", 90)
-    here = methods.table_arms(train, labels, test, 9000, ("gbt_add_3k",))["gbt_add_3k"]
+    here = methods.table_arms(train, labels, test, 9000, ("gbt_add_3k", "gbt_tuned_3k"))
     a, b, *_ = methods._for_trees(train.iloc[:90], test)
-    there = methods.additive_boosting(a, labels[:90], b, 9000)
-    np.testing.assert_array_equal(here.score, there.score)
-    assert here.choice == there.choice
+    for arm, fitted in (
+        ("gbt_add_3k", methods.additive_boosting(a, labels[:90], b, 9000)),
+        ("gbt_tuned_3k", methods.tuned_boosting(a, labels[:90], b, 9000)),
+    ):
+        np.testing.assert_array_equal(here[arm].score, fitted.score)
+        assert here[arm].choice == fitted.choice
+
+
+def test_a_steep_solved_read_keeps_the_ranking_it_was_chosen_on() -> None:
+    # Far from every stored case, the strengths add up to sums far below the mean of the classes.
+    rng = np.random.default_rng(23)
+    level = rng.integers(0, 40, size=(30, 60))
+    log_phi = kernel.log_profile(None, 100.0, 60)
+    strength = rng.normal(size=60)
+    read = methods.Solved(kernel.Setting("kvA", "", 100.0), 1.0, log_phi, 60, -0.8, strength)
+    score = read.scores(level)
+    assert 0 < np.abs(score).max() < 1e-30
+    assert len(np.unique(score)) == 30
+    assert len(np.unique(-0.8 + score)) == 1
+    assert (read.answers(score) == 0).all()
 
 
 def test_every_arm_answers_sets() -> None:
@@ -1033,9 +1025,10 @@ def test_the_predictions_on_the_datasets_hold_from_their_thresholds() -> None:
     assert held(spec, t_kv2_ridge=0.696)["L2"]
     assert not held(spec, t_kv2_ridge=0.694)["L2"]
     # L3: the trees gain 0.04 from their interactions; the read must gain half of it.
-    assert held(spec, gbt_3k=0.74, t_kvA_ridge=0.721)["L3"]
-    assert not held(spec, gbt_3k=0.74, t_kvA_ridge=0.719)["L3"]
-    assert not held(spec, gbt_3k=0.70, t_kvA_ridge=0.75)["L3"]
+    assert held(spec, gbt_tuned_3k=0.74, t_kvA_ridge=0.721)["L3"]
+    assert not held(spec, gbt_tuned_3k=0.74, t_kvA_ridge=0.719)["L3"]
+    assert not held(spec, gbt_tuned_3k=0.704, t_kvA_ridge=0.75)["L3"]
+    assert held(spec, gbt_tuned_3k=0.706, t_kvA_ridge=0.704)["L3"]
     assert not held(spec, gbt_add_3k=0.72, t_kvA_ridge=0.75)["L3"]
     assert held(spec, t_kvA_ridge=0.706)["L4"]
     assert not held(spec, t_kvA_ridge=0.704)["L4"]
@@ -1053,6 +1046,7 @@ def test_the_predictions_on_the_datasets_hold_from_their_thresholds() -> None:
     assert held(spec, gbt_tuned=0.74, tw_kvA=0.721)["B3"]
     assert not held(spec, gbt_tuned=0.74, tw_kvA=0.719)["B3"]
     assert not held(spec, gbt_tuned=0.74, tw_kvA=0.721, lr=0.71)["B3"]
+    assert not held(spec, gbt_tuned=0.704, tw_kvA=0.75)["B3"]
     assert held(spec, tw_kvA=0.691)["B4"]
     assert not held(spec, tw_kvA=0.689)["B4"]
     assert held(spec, tw_kvA_ridge=0.691)["B5"]

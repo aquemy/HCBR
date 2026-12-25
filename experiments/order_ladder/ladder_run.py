@@ -140,10 +140,15 @@ def run(
         # threads when it is loaded, and the lines must not depend on the number of jobs.
         with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
             running = {pool.submit(_task, task): task for task in left}
-            for finished in as_completed(running):
-                task = running[finished]
-                done[task] = finished.result()
-                stress_run._keep(checkpoint, task, commit, done[task] or [])
+            try:
+                for finished in as_completed(running):
+                    task = running[finished]
+                    done[task] = finished.result()
+                    stress_run._keep(checkpoint, task, commit, done[task] or [])
+            except BaseException:
+                # A repetition failed: do not start those that wait, and say so at once.
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     return [entry for task in work for entry in done[task] or []], read
 
 

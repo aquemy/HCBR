@@ -69,8 +69,8 @@ ROW_BARS = {
     "lr_10k": ("lr", MEMORY),
     "gbt_10k": ("gbt", MEMORY),
 }
-#: ``gbt_add_3k`` is ``gbt_add`` fitted on the first ``SMALL`` training rows.
-NEW_BARS = ("gbt_add_3k", "gbt_add", "gbt_tuned", "cat")
+#: The ``_3k`` are ``gbt_add`` and ``gbt_tuned`` fitted on the first ``SMALL`` training rows.
+NEW_BARS = ("gbt_add_3k", "gbt_tuned_3k", "gbt_add", "gbt_tuned", "cat")
 TABLE_VOTES = tuple(f"{family}_{profile}" for family in lk.FAMILIES for profile in lk.PROFILES)
 SET_VOTES = tuple(f"{family}_{profile}" for family in lk.SET_FAMILIES for profile in lk.PROFILES)
 #: The counted reads also answered from the ``SMALL`` stored cases of the solved reads.
@@ -263,10 +263,18 @@ class Solved:
         return ",".join(part for part in (self.setting.choice, f"penalty={self.penalty!r}") if part)
 
     def scores(self, level: lk.Levels) -> lk.Floats:
-        """Score cases by their levels for the stored cases; class 1 above 0."""
-        return lk.significant(
-            self.offset + lk.kernel(level, self.profile, self.top) @ self.strength
-        )
+        """Score cases by their levels for the stored cases: the strengths they add up.
+
+        The mean of the classes is not in the score: next to it, the sums of a steep profile
+        on a wide table would be lost in the last digits, and with them the ranking the setting
+        was chosen on. ``answers`` adds it.
+        """
+        return lk.significant(lk.kernel(level, self.profile, self.top) @ self.strength)
+
+    def answers(self, score: lk.Floats) -> npt.NDArray[np.int8]:
+        """Return the class each score stands for: class 1 where the regression is above 0."""
+        answered: npt.NDArray[np.int8] = (self.offset + score > 0).astype(np.int8)
+        return answered
 
 
 def _strengths(gram: lk.Floats, classes: Labels, penalty: float) -> tuple[float, lk.Floats]:
@@ -331,10 +339,11 @@ def read_arms(
 ) -> dict[str, Answer]:
     """Answer cases with the counted reads of every family, and the solved reads asked for.
 
-    A counted read chooses its setting by the area under the curve of the first ``SAMPLE``
-    stored cases, each answered by the other stored cases; of several best, the first listed.
-    ``small_votes`` are answered again from the first ``SMALL`` stored cases only, with a
-    setting chosen among those. ``ridges`` are solved on the same ``SMALL`` cases.
+    A counted read chooses its setting on the first ``SAMPLE`` stored cases, each answered by
+    the stored cases of the other parts of ``choice_folds``: the best mean over the parts of the
+    area under the curve, and of several best the first listed. ``small_votes`` are answered
+    again from the first ``SMALL`` stored cases only, with a setting chosen among those.
+    ``ridges`` are solved on the same ``SMALL`` cases.
     """
     classes = cases.classes
     n = len(classes)
@@ -344,25 +353,46 @@ def read_arms(
     small_families = sorted({family for family, _ in small_votes})
     ridge_families = sorted({family for family, _ in ridges})
 
+    # A stored case of the sample is answered by the stored cases of the other parts.
+    part, part_small = choice_folds(classes), choice_folds(classes[:small])
     held = {family: np.empty((sample, len(everything))) for family in families}
     held_small = {family: np.empty((sample, len(everything))) for family in small_families}
     for rows in lk.batches(sample, n):
         levels = cases.stored_levels(rows)
-        skip = np.arange(rows.start, rows.stop, dtype=np.int64)
-        for family in families:
-            held[family][rows] = lk.scores(levels[family], classes, profiles, skip)
-        for family in small_families:
-            held_small[family][rows] = lk.scores(
-                levels[family][:, :small], classes[:small], profiles, skip
-            )
+        at = np.arange(rows.start, rows.stop)
+        for fold in range(CHOICE_FOLDS):
+            mine, others = np.flatnonzero(part[at] == fold), np.flatnonzero(part != fold)
+            for family in families:
+                held[family][at[mine]] = lk.scores(
+                    levels[family][np.ix_(mine, others)], classes[others], profiles
+                )
+            mine = np.flatnonzero(part_small[at] == fold)
+            others = np.flatnonzero(part_small != fold)
+            for family in small_families:
+                held_small[family][at[mine]] = lk.scores(
+                    levels[family][np.ix_(mine, others)], classes[others], profiles
+                )
 
-    def chosen(scored: lk.Floats, profile: str) -> lk.Setting:
-        areas = [_area(classes[:sample], scored[:, j]) for j in range(len(everything))]
+    def chosen(scored: lk.Floats, parts: npt.NDArray[np.int64], profile: str) -> lk.Setting:
+        areas = [
+            float(
+                np.mean(
+                    [
+                        _area(classes[:sample][parts == fold], scored[parts == fold, j])
+                        for fold in range(CHOICE_FOLDS)
+                    ]
+                )
+            )
+            for j in range(len(everything))
+        ]
         return _best(areas, everything, profile)
 
-    counted = {family: [chosen(held[family], p) for p in lk.PROFILES] for family in families}
+    counted = {
+        family: [chosen(held[family], part[:sample], p) for p in lk.PROFILES] for family in families
+    }
     counted_small = {
-        (family, profile): chosen(held_small[family], profile) for family, profile in small_votes
+        (family, profile): chosen(held_small[family], part_small[:sample], profile)
+        for family, profile in small_votes
     }
 
     solved: dict[tuple[str, str], Solved] = {}
@@ -405,7 +435,7 @@ def read_arms(
         )
     for which, read in solved.items():
         scored = score_solved[which]
-        answers[ridge(*which)] = Answer((scored > 0).astype(np.int8), scored, read.choice)
+        answers[ridge(*which)] = Answer(read.answers(scored), scored, read.choice)
     return answers
 
 
@@ -604,10 +634,17 @@ def table_arms(
         )
         answers.update({arm: fitted[of] for arm, of in named.items()})
 
-    if "gbt_add_3k" in arms:
-        a, b, *_ = _for_trees(train.iloc[:SMALL], test)
+    if set(arms) & {"gbt_add_3k", "gbt_tuned_3k"}:
+        few_train, few_test, *_ = _for_trees(train.iloc[:SMALL], test)
         few = labels[:SMALL]
-        answers["gbt_add_3k"] = stress_methods._timed(lambda: additive_boosting(a, few, b, seed))
+        if "gbt_add_3k" in arms:
+            answers["gbt_add_3k"] = stress_methods._timed(
+                lambda: additive_boosting(few_train, few, few_test, seed)
+            )
+        if "gbt_tuned_3k" in arms:
+            answers["gbt_tuned_3k"] = stress_methods._timed(
+                lambda: tuned_boosting(few_train, few, few_test, seed)
+            )
     if set(arms) & {"gbt_add", "gbt_tuned", "cat"}:
         a, b, plain_train, plain_test, categories = _for_trees(train, test)
         if "gbt_add" in arms:

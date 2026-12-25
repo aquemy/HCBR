@@ -36,6 +36,8 @@ STRESS_RESULTS = HERE.parent / "stress" / "results"
 #: The counted read and the solved read the predictions are about.
 COUNTED = "tw_kvA"
 SOLVED = "tw_kvA_ridge"
+#: Below this, a gap between two bars is no gap, and a prediction about closing it is void.
+SMALLEST_GAP = 0.005
 #: Datasets on which, in the stress benchmark, the boosted trees were at least 0.02 of area
 #: under the curve above the better of the two logistic regressions.
 HEAVY = (
@@ -314,11 +316,12 @@ def closed(
     }
     margin = stress_report.difference(*(risen[s] - 0.5 * gap_[s] for s in sets))
     whole = float(np.mean(gap_["decision"]))
-    return margin, whole, float(np.mean(risen["decision"])) / whole if whole > 0 else float("nan")
+    share = float(np.mean(risen["decision"])) / whole if whole >= SMALLEST_GAP else float("nan")
+    return margin, whole, share
 
 
 def _closed(margin: Difference, whole: float, share: float) -> str:
-    if whole <= 0:
+    if whole < SMALLEST_GAP:
         return f"no gap to close: {whole:+.4f}"
     return f"{share:.0%} of a gap of {whole:+.4f}; margin {_shown(margin)}"
 
@@ -333,7 +336,7 @@ def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
         spec.heavy,
         "t_kvA_ridge",
         dict.fromkeys(spec.heavy, "t_kv1_ridge"),
-        "gbt_3k",
+        "gbt_tuned_3k",
         dict.fromkeys(spec.heavy, "gbt_add_3k"),
     )
     cells = gap(scores, everything, "t_kvA_ridge", "s_kvA_ridge")
@@ -361,9 +364,9 @@ def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
         ),
         Prediction(
             "L3",
-            "interaction-heavy: t_kvA_ridge gains over t_kv1_ridge at least half of what gbt_3k "
-            "gains over gbt_add_3k",
-            ladder_gap > 0 and ladder.mean >= 0,
+            "interaction-heavy: t_kvA_ridge gains over t_kv1_ridge at least half of what "
+            "gbt_tuned_3k gains over gbt_add_3k",
+            ladder_gap >= SMALLEST_GAP and ladder.mean >= 0,
             _closed(ladder, ladder_gap, ladder_share),
         ),
         Prediction(
@@ -406,7 +409,7 @@ def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
             "B3",
             f"interaction-heavy: {COUNTED} closes at least half of the gap from the better "
             "logistic regression to gbt_tuned",
-            reach_gap > 0 and reach.mean >= 0,
+            reach_gap >= SMALLEST_GAP and reach.mean >= 0,
             _closed(reach, reach_gap, reach_share),
         ),
         Prediction(
@@ -534,7 +537,8 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         "",
         "Area under the ROC curve on the held-out rows: the mean over the datasets of a group, "
         "then over the decision repetitions. The last column is the same for the MCC, on all "
-        "the datasets.",
+        "the datasets. The MCC of a solved read is taken where its regression crosses 0, which "
+        "under a steep profile answers the more frequent class everywhere: read its area.",
         "",
         f"A counted read stores at most {ladder_methods.MEMORY} training rows: a sample of them "
         f"on {len(sampled)} datasets"
@@ -574,7 +578,8 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
             ("s_kv2_ridge", "s_kv1_ridge"),
             ("s_kvA_ridge", "s_kv1_ridge"),
             ("tw_kvA_ridge", "tw_kv1_ridge"),
-            ("gbt_3k", "gbt_add_3k"),
+            ("gbt_tuned_3k", "gbt_add_3k"),
+            ("gbt_tuned_3k", "gbt_3k"),
             ("t_kv1_ridge", "s_kv1_ridge"),
             ("t_kvA_ridge", "s_kvA_ridge"),
             ("tw_kvA_ridge", "t_kvA_ridge"),
@@ -585,7 +590,8 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
             ("tw_kvA_ridge", "tw_kvA_3k"),
             ("tw_kvA_ridge", "lr_3k"),
             ("tw_kvA_ridge", "gbt_3k"),
-            ("gbt_3k", "lr_3k"),
+            ("tw_kvA_ridge", "gbt_tuned_3k"),
+            ("gbt_add_3k", "lr_3k"),
         ],
     )
     out += ["### The counted reads", "", "Each profile minus `kv1` on the same cells.", ""]
@@ -645,6 +651,7 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         SOLVED,
         "gbt_add_3k",
         "gbt_3k",
+        "gbt_tuned_3k",
         "tw_kv1",
         COUNTED,
         "gbt_add",
