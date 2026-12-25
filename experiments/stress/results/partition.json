@@ -1,0 +1,212 @@
+{
+ "blood-transfusion-service-center": {
+  "cases": 748,
+  "features": 46,
+  "elements": 36,
+  "single_feature_elements": 26,
+  "largest_element": 2
+ },
+ "diabetes": {
+  "cases": 768,
+  "features": 110,
+  "elements": 110,
+  "single_feature_elements": 110,
+  "largest_element": 1
+ },
+ "credit-g": {
+  "cases": 1000,
+  "features": 111,
+  "elements": 111,
+  "single_feature_elements": 111,
+  "largest_element": 1
+ },
+ "qsar-biodeg": {
+  "cases": 1054,
+  "features": 446,
+  "elements": 438,
+  "single_feature_elements": 432,
+  "largest_element": 4
+ },
+ "Fitness_Club": {
+  "cases": 1500,
+  "features": 56,
+  "elements": 56,
+  "single_feature_elements": 56,
+  "largest_element": 1
+ },
+ "Is-this-a-good-customer": {
+  "cases": 1723,
+  "features": 111,
+  "elements": 111,
+  "single_feature_elements": 111,
+  "largest_element": 1
+ },
+ "Marketing_Campaign": {
+  "cases": 2240,
+  "features": 904,
+  "elements": 904,
+  "single_feature_elements": 904,
+  "largest_element": 1
+ },
+ "hazelnut-spread-contaminant-detection": {
+  "cases": 2400,
+  "features": 480,
+  "elements": 480,
+  "single_feature_elements": 480,
+  "largest_element": 1
+ },
+ "seismic-bumps": {
+  "cases": 2584,
+  "features": 118,
+  "elements": 118,
+  "single_feature_elements": 118,
+  "largest_element": 1
+ },
+ "Bioresponse": {
+  "cases": 3751,
+  "features": 8611,
+  "elements": 7487,
+  "single_feature_elements": 7263,
+  "largest_element": 81
+ },
+ "churn": {
+  "cases": 5000,
+  "features": 273,
+  "elements": 226,
+  "single_feature_elements": 179,
+  "largest_element": 2
+ },
+ "polish_companies_bankruptcy": {
+  "cases": 5910,
+  "features": 1011,
+  "elements": 992,
+  "single_feature_elements": 977,
+  "largest_element": 3
+ },
+ "taiwanese_bankruptcy_prediction": {
+  "cases": 6819,
+  "features": 1459,
+  "elements": 1395,
+  "single_feature_elements": 1340,
+  "largest_element": 3
+ },
+ "NATICUSdroid": {
+  "cases": 7491,
+  "features": 172,
+  "elements": 170,
+  "single_feature_elements": 168,
+  "largest_element": 2
+ },
+ "coil2000_insurance_policies": {
+  "cases": 9822,
+  "features": 649,
+  "elements": 613,
+  "single_feature_elements": 579,
+  "largest_element": 3
+ },
+ "Bank_Customer_Churn": {
+  "cases": 10000,
+  "features": 83,
+  "elements": 83,
+  "single_feature_elements": 83,
+  "largest_element": 1
+ },
+ "heloc": {
+  "cases": 10459,
+  "features": 249,
+  "elements": 232,
+  "single_feature_elements": 231,
+  "largest_element": 18
+ },
+ "jm1": {
+  "cases": 10885,
+  "features": 250,
+  "elements": 234,
+  "single_feature_elements": 218,
+  "largest_element": 2
+ },
+ "E-CommereShippingData": {
+  "cases": 10999,
+  "features": 77,
+  "elements": 77,
+  "single_feature_elements": 77,
+  "largest_element": 1
+ },
+ "online_shoppers_intention": {
+  "cases": 12330,
+  "features": 157,
+  "elements": 156,
+  "single_feature_elements": 155,
+  "largest_element": 2
+ },
+ "in_vehicle_coupon_recommendation": {
+  "cases": 12684,
+  "features": 126,
+  "elements": 123,
+  "single_feature_elements": 120,
+  "largest_element": 2
+ },
+ "HR_Analytics_Job_Change_of_Data_Scientists": {
+  "cases": 19158,
+  "features": 219,
+  "elements": 218,
+  "single_feature_elements": 217,
+  "largest_element": 2
+ },
+ "credit_card_clients_default": {
+  "cases": 30000,
+  "features": 281,
+  "elements": 281,
+  "single_feature_elements": 281,
+  "largest_element": 1
+ },
+ "Amazon_employee_access": {
+  "cases": 32769,
+  "features": 15626,
+  "elements": 14506,
+  "single_feature_elements": 13530,
+  "largest_element": 6
+ },
+ "bank-marketing": {
+  "cases": 45211,
+  "features": 76,
+  "elements": 76,
+  "single_feature_elements": 76,
+  "largest_element": 1
+ },
+ "kddcup09_appetency": {
+  "cases": 50000,
+  "features": 73063,
+  "elements": 41435,
+  "single_feature_elements": 20050,
+  "largest_element": 8
+ },
+ "Diabetes130US": {
+  "cases": 71518,
+  "features": 2510,
+  "elements": 2502,
+  "single_feature_elements": 2495,
+  "largest_element": 3
+ },
+ "APSFailure": {
+  "cases": 76000,
+  "features": 1810,
+  "elements": 1766,
+  "single_feature_elements": 1745,
+  "largest_element": 7
+ },
+ "customer_satisfaction_in_airline": {
+  "cases": 129880,
+  "features": 137,
+  "elements": 135,
+  "single_feature_elements": 133,
+  "largest_element": 2
+ },
+ "GiveMeSomeCredit": {
+  "cases": 150000,
+  "features": 124,
+  "elements": 122,
+  "single_feature_elements": 120,
+  "largest_element": 2
+ }
+}
