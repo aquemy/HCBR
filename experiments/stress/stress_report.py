@@ -881,6 +881,14 @@ def _timing_section(path: Path, names: Sequence[str], run: dict[str, Any]) -> li
         f"with the choices an arm makes on its training rows. Seed {described['seed']}, at the "
         "commit of the run. No score is kept from this pass.",
         "",
+        "The seconds do not cover the same work in every arm. Turning the table into sets of "
+        "features is counted for `hcbr_raw`, `hcbr_b4` and `hcbr_b64`, which each encode their "
+        "own sets, and not for the arms that read the sets of the default intervals (`hcbr`, "
+        "`hcbr_0`, `hcbr_5`, `hcbr_same`, `hcbr_cut`, `nb`, `nb_cut`, `lr`, `lr_cut`) nor for "
+        "`hcbr_cv`, which finds its three encodings already made. `lr_raw`, `rf`, `gbt` and "
+        "`gbt_cut` are counted with their own preparation of the columns. To compare `hcbr` with "
+        "those, read `hcbr_b4` or `hcbr_b64`: the same algorithm with its encoding counted.",
+        "",
     ]
     out += _table(
         ["dataset", "training rows", *(f"`{arm}`" for arm in arms)],

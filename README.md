@@ -163,6 +163,20 @@ hurt on others, and the order of the training cases matters as much as either se
 The protocol, the raw counts, the report and what the results do and do not allow one to say are
 in [`experiments/support_policy`](experiments/support_policy/README.md).
 
+## How it compares
+
+A second study sets `HCBRClassifier` against naive Bayes, logistic regression, a random forest
+and LightGBM on the 30 binary datasets of TabArena-v0.1, and against problems made up to break
+one assumption each, with ten predictions written before the run. In short: on these datasets
+HCBR is behind logistic regression fitted on the very sets of features it reads (28 datasets of
+30) and behind LightGBM (23 of 30); it cannot learn an exclusive or, as no model that sums one
+weight per feature can; one pass of training helps on clean labels and hurts on noisy ones; and
+on a made-up problem with far more features than cases it stays accurate where naive Bayes and
+logistic regression do not.
+
+The protocol, the raw lines, the report and what the results do and do not allow one to say are
+in [`experiments/stress`](experiments/stress/README.md).
+
 ## Data
 
 The repository holds no dataset. `data/manifest.toml` lists seven public ones (adult, breast,
