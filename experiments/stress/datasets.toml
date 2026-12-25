@@ -1,0 +1,319 @@
+# The datasets of the stress benchmark: the binary classification datasets of the TabArena-v0.1
+# suite (OpenML study 457), every one of them. Nothing is kept in the tree: `stress_data.py`
+# downloads a dataset from OpenML by its id, and refuses it unless its name, version, number of
+# rows, number of columns and class counts are those written here.
+#
+# Read from the OpenML API on 2026-12-24: the list of the suite, and for each dataset its
+# description and qualities. `columns` counts the target. `minority` is the number of rows of the
+# less frequent class, which is the positive class of the benchmark. `licence` is the one OpenML
+# states for the dataset.
+#
+# Reference: N. Erickson, L. Purucker, A. Tschalzev, D. Holzmüller, P. Mutalik Desai, D. Salinas
+# and F. Hutter, "TabArena: A Living Benchmark for Machine Learning on Tabular Data",
+# arXiv:2506.16791, NeurIPS 2025 Datasets and Benchmarks Track; https://tabarena.ai
+
+[suite]
+openml_study = 457
+name = "TabArena-v0.1 Suite"
+datasets_in_suite = 51
+binary = 30
+
+[datasets."blood-transfusion-service-center"]
+openml_id = 46913
+version = 2
+target = "DonatedBloodInMarch2007"
+rows = 748
+columns = 5
+minority = 178
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."diabetes"]
+openml_id = 46921
+version = 7
+target = "TestedPositiveForDiabetes"
+rows = 768
+columns = 9
+minority = 268
+missing_cells = 0
+licence = "CC0: Public Domain"
+
+[datasets."credit-g"]
+openml_id = 46918
+version = 5
+target = "good_or_bad_customer"
+rows = 1000
+columns = 21
+minority = 300
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."qsar-biodeg"]
+openml_id = 46952
+version = 2
+target = "Biodegradable"
+rows = 1054
+columns = 42
+minority = 355
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."Fitness_Club"]
+openml_id = 46927
+version = 1
+target = "attended"
+rows = 1500
+columns = 7
+minority = 454
+missing_cells = 20
+licence = "Public Domain"
+
+[datasets."Is-this-a-good-customer"]
+openml_id = 46938
+version = 2
+target = "bad_client_target"
+rows = 1723
+columns = 14
+minority = 196
+missing_cells = 0
+licence = "CC0: Public Domain"
+
+[datasets."Marketing_Campaign"]
+openml_id = 46940
+version = 1
+target = "Response"
+rows = 2240
+columns = 26
+minority = 334
+missing_cells = 24
+licence = "Public"
+
+[datasets."hazelnut-spread-contaminant-detection"]
+openml_id = 46930
+version = 1
+target = "Contaminated"
+rows = 2400
+columns = 31
+minority = 1200
+missing_cells = 0
+licence = "CC BY-SA"
+
+[datasets."seismic-bumps"]
+openml_id = 46956
+version = 4
+target = "HighEnergySeismicBump"
+rows = 2584
+columns = 16
+minority = 170
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."Bioresponse"]
+openml_id = 46912
+version = 4
+target = "MoleculeElicitsResponse"
+rows = 3751
+columns = 1777
+minority = 1717
+missing_cells = 0
+licence = "Public Domain"
+
+[datasets."churn"]
+openml_id = 46915
+version = 4
+target = "CustomerChurned"
+rows = 5000
+columns = 20
+minority = 707
+missing_cells = 0
+licence = "MIT License"
+
+[datasets."polish_companies_bankruptcy"]
+openml_id = 46950
+version = 1
+target = "company_bankrupt"
+rows = 5910
+columns = 65
+minority = 410
+missing_cells = 4666
+licence = "CC BY 4.0"
+
+[datasets."taiwanese_bankruptcy_prediction"]
+openml_id = 46962
+version = 1
+target = "Bankrupt"
+rows = 6819
+columns = 95
+minority = 220
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."NATICUSdroid"]
+openml_id = 46969
+version = 3
+target = "Malware"
+rows = 7491
+columns = 87
+minority = 2624
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."coil2000_insurance_policies"]
+openml_id = 46916
+version = 1
+target = "MobileHomePolicy"
+rows = 9822
+columns = 86
+minority = 586
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."Bank_Customer_Churn"]
+openml_id = 46911
+version = 1
+target = "churn"
+rows = 10000
+columns = 11
+minority = 2037
+missing_cells = 0
+licence = "Public"
+
+[datasets."heloc"]
+openml_id = 46932
+version = 3
+target = "RiskPerformance"
+rows = 10459
+columns = 24
+minority = 5000
+missing_cells = 0
+licence = "Public"
+
+[datasets."jm1"]
+openml_id = 46979
+version = 3
+target = "defects"
+rows = 10885
+columns = 22
+minority = 2106
+missing_cells = 25
+licence = "Public Domain"
+
+[datasets."E-CommereShippingData"]
+openml_id = 46924
+version = 1
+target = "ArrivedLate"
+rows = 10999
+columns = 11
+minority = 4436
+missing_cells = 0
+licence = "Public Domain"
+
+[datasets."online_shoppers_intention"]
+openml_id = 46947
+version = 1
+target = "Revenue"
+rows = 12330
+columns = 18
+minority = 1908
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."in_vehicle_coupon_recommendation"]
+openml_id = 46937
+version = 1
+target = "AcceptCoupon"
+rows = 12684
+columns = 25
+minority = 5474
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."HR_Analytics_Job_Change_of_Data_Scientists"]
+openml_id = 46935
+version = 1
+target = "LookingForJobChange"
+rows = 19158
+columns = 13
+minority = 4777
+missing_cells = 65
+licence = "CC0: Public Domain"
+
+[datasets."credit_card_clients_default"]
+openml_id = 46919
+version = 1
+target = "DefaultOnPaymentNextMonth"
+rows = 30000
+columns = 24
+minority = 6636
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."Amazon_employee_access"]
+openml_id = 46905
+version = 3
+target = "ResourceApproved"
+rows = 32769
+columns = 10
+minority = 1897
+missing_cells = 0
+licence = "Public Domain"
+
+[datasets."bank-marketing"]
+openml_id = 46910
+version = 10
+target = "SubscribeTermDeposit"
+rows = 45211
+columns = 14
+minority = 5289
+missing_cells = 0
+licence = "CC BY 4.0"
+
+[datasets."kddcup09_appetency"]
+openml_id = 46939
+version = 2
+target = "appetency"
+rows = 50000
+columns = 213
+minority = 890
+missing_cells = 6727959
+licence = "Public"
+
+[datasets."Diabetes130US"]
+openml_id = 46922
+version = 4
+target = "EarlyReadmission"
+rows = 71518
+columns = 48
+minority = 6293
+missing_cells = 137663
+licence = "CC BY 4.0"
+
+[datasets."APSFailure"]
+openml_id = 46908
+version = 2
+target = "AirPressureSystemFailure"
+rows = 76000
+columns = 171
+minority = 1375
+missing_cells = 1078695
+licence = "CC BY 4.0"
+
+[datasets."customer_satisfaction_in_airline"]
+openml_id = 46920
+version = 1
+target = "satisfaction"
+rows = 129880
+columns = 22
+minority = 58793
+missing_cells = 393
+licence = "CC0: Public Domain"
+
+[datasets."GiveMeSomeCredit"]
+openml_id = 46929
+version = 1
+target = "FinancialDistressNextTwoYears"
+rows = 150000
+columns = 11
+minority = 10026
+missing_cells = 33655
+licence = "Public"

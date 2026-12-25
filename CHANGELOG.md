@@ -28,6 +28,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   datasets and verify their size and SHA-256.
 - **Study** of the default support policy and of the default number of epochs, with its protocol
   fixed before the run (`experiments/support_policy`).
+- **Stress benchmark** against naive Bayes, logistic regression, a random forest and LightGBM on
+  the 30 binary datasets of TabArena-v0.1 and on six families of made-up problems, with its
+  protocol and ten predictions fixed before the run (`experiments/stress`).
 - Build presets (`dev`, `release`, `asan-ubsan`, `tsan`, `coverage`, `fuzz`, `tidy`), unit,
   property and differential tests, two fuzz targets, formatting, static analysis and continuous
   integration on Linux (GCC 14 and 15, Clang 22) and macOS.
