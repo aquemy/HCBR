@@ -149,39 +149,47 @@ def run(
     return [entry for task in work for entry in done[task] or []], read
 
 
-def timing(names: list[str], scale: str) -> list[dict[str, Any]]:
-    """Time every arm on one split of each dataset, one after the other. No score is kept.
+def time_one(name: str, scale: str) -> list[dict[str, Any]]:
+    """Time every arm on one split of a dataset. No score is kept.
 
-    The votes are computed together, so their seconds are given once, as the arm ``votes``.
+    The reads are computed together, so their seconds are given once, as the arm ``reads``.
+    """
+    data = stress_run.dataset(name, scale)
+    train, test = stress_run.splits(data.labels, stress_run.TIMING_SEED)[0]
+    answers = ladder_methods.table_arms(
+        data.frame.iloc[train], data.labels[train], data.frame.iloc[test], stress_run.TIMING_SEED
+    )
+    seconds = {
+        arm: answer.seconds
+        for arm, answer in answers.items()
+        if arm not in ladder_methods.TABLE_READS
+    }
+    seconds["reads"] = answers[ladder_methods.TABLE_READS[0]].seconds
+    return [
+        {
+            "dataset": name,
+            "n_train": len(train),
+            "n_test": len(test),
+            "columns": data.frame.shape[1],
+            "arm": arm,
+            "seconds": f"{spent:.3f}",
+        }
+        for arm, spent in seconds.items()
+    ]
+
+
+def timing(names: list[str], scale: str) -> list[dict[str, Any]]:
+    """Time every arm on one split of each dataset, one after the other, in one process.
+
+    The process is started for it, as those of a run are, so that it has one thread too.
     """
     rows = []
-    for name in names:
-        data = stress_run.dataset(name, scale)
-        train, test = stress_run.splits(data.labels, stress_run.TIMING_SEED)[0]
-        answers = ladder_methods.table_arms(
-            data.frame.iloc[train],
-            data.labels[train],
-            data.frame.iloc[test],
-            stress_run.TIMING_SEED,
-        )
-        seconds = {
-            arm: answer.seconds
-            for arm, answer in answers.items()
-            if arm not in ladder_methods.TABLE_VOTES and arm != ladder_methods.RIDGE
-        }
-        seconds["votes"] = answers[ladder_methods.TABLE_VOTES[0]].seconds
-        rows += [
-            {
-                "dataset": name,
-                "n_train": len(train),
-                "n_test": len(test),
-                "columns": data.frame.shape[1],
-                "arm": arm,
-                "seconds": f"{spent:.3f}",
-            }
-            for arm, spent in seconds.items()
-        ]
-        print(f"{name}: {sum(seconds.values()):.1f} s", file=sys.stderr, flush=True)
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        for name in names:
+            timed = pool.submit(time_one, name, scale).result()
+            rows += timed
+            spent = sum(float(row["seconds"]) for row in timed)
+            print(f"{name}: {spent:.1f} s", file=sys.stderr, flush=True)
     return rows
 
 
@@ -223,11 +231,13 @@ def provenance(
             k: list(v) for k, v in (stress_run.QUICK_SEEDS if quick else SYNTHETIC_SEEDS).items()
         },
         "memory": ladder_methods.MEMORY,
+        "small": ladder_methods.SMALL,
         "sample": ladder_methods.SAMPLE,
-        "ridge_rows": ladder_methods.RIDGE_ROWS,
         "settings_of_the_tuned_trees": ladder_methods.CONFIGS,
         "rhos": list(ladder_kernel.RHOS),
         "neighbours": list(ladder_kernel.NEIGHBOURS),
+        "rhos_of_the_solved_reads": list(ladder_methods.RIDGE_RHOS),
+        "penalties": list(ladder_methods.PENALTIES),
     }
 
 
@@ -252,7 +262,9 @@ def main(arguments: list[str] | None = None) -> int:
     names = list(stress_run.QUICK_DATASETS) if options.quick else list(stress_data.read_manifest())
 
     # One thread per process: the processes are the parallelism, and the answers of the boosted
-    # trees do not depend on a thread count.
+    # trees do not depend on a thread count. The libraries read these when they are loaded, so
+    # they hold in the processes started from here, which is where a run with several jobs and
+    # the timing pass do their work.
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[variable] = "1"
 

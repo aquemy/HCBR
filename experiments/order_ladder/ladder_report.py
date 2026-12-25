@@ -12,7 +12,7 @@ import argparse
 import json
 import statistics
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,9 +32,9 @@ from stress_report import Difference, Prediction, ReportError, Values
 
 HERE = Path(__file__).resolve().parent
 STRESS_RESULTS = HERE.parent / "stress" / "results"
-#: The vote the predictions are about, and the same cells read at one order.
-PRIMARY = "tw_kvA"
-FIRST_ORDER = "tw_kv1"
+#: The counted read and the solved read the predictions are about.
+COUNTED = "tw_kvA"
+SOLVED = "tw_kvA_ridge"
 #: Datasets on which, in the stress benchmark, the boosted trees were at least 0.02 of area
 #: under the curve above the better of the two logistic regressions.
 HEAVY = (
@@ -67,24 +67,23 @@ ENOUGH = (
     "qsar-biodeg",
     "seismic-bumps",
 )
-#: The arms of the tables of the report, in their order.
-SHOWN = (
-    "hcbr",
-    "hcbr_cv",
-    "nb",
-    "lr",
-    "lr_raw",
-    *ladder_methods.TABLE_VOTES,
-    "gbt",
-    "gbt_tuned",
-    "cat",
-)
+#: The better of the two logistic regressions on each interaction-heavy dataset, in the stress
+#: benchmark: the bar a read has to leave behind there.
+LINEAR = {
+    "churn": "lr",
+    "customer_satisfaction_in_airline": "lr",
+    "hazelnut-spread-contaminant-detection": "lr_raw",
+    "in_vehicle_coupon_recommendation": "lr",
+    "jm1": "lr",
+    "online_shoppers_intention": "lr",
+    "polish_companies_bankruptcy": "lr_raw",
+}
 Seeds = Mapping[str, tuple[int, ...]]
 
 
 @dataclass(frozen=True)
 class Spec:
-    """What a run must contain: its scale, the rows of each dataset, and its seeds."""
+    """What a run must contain: its scale, the rows of each dataset, its seeds and its groups."""
 
     scale: str
     rows: Mapping[str, int]
@@ -93,6 +92,16 @@ class Spec:
     sizes: stress_synthetic.Sizes
     heavy: tuple[str, ...]
     enough: tuple[str, ...]
+    linear: Mapping[str, str]
+
+    @property
+    def all_stored(self) -> list[str]:
+        """Return the datasets whose training rows are all stored by a counted read."""
+        return [
+            name
+            for name, rows in self.rows.items()
+            if rows - rows // stress_run.N_SPLITS <= ladder_methods.MEMORY
+        ]
 
 
 def full_spec() -> Spec:
@@ -106,6 +115,7 @@ def full_spec() -> Spec:
         stress_synthetic.FULL,
         HEAVY,
         ENOUGH,
+        LINEAR,
     )
 
 
@@ -120,13 +130,13 @@ def quick_spec() -> Spec:
         stress_synthetic.SMALL,
         names[:1],
         names[1:],
+        dict.fromkeys(names[:1], "lr"),
     )
 
 
-def solved(spec: Spec) -> tuple[str, ...]:
-    """Return the datasets small enough for the solved strengths: every fold of them is."""
-    largest_fold = {name: rows - rows // stress_run.N_SPLITS for name, rows in spec.rows.items()}
-    return tuple(n for n, rows in largest_fold.items() if rows <= ladder_methods.RIDGE_ROWS)
+def conditions(family: str) -> list[str]:
+    """Return the conditions of a family of made-up problems."""
+    return [p.condition for p in stress_synthetic.problems(family, 0, stress_synthetic.SMALL)]
 
 
 def check(lines: list[dict[str, Any]], spec: Spec, part: str) -> None:
@@ -145,22 +155,59 @@ def check(lines: list[dict[str, Any]], spec: Spec, part: str) -> None:
 
     table = part == "tabarena"
     seeds = spec.seeds if table else spec.synthetic_seeds
-    names = list(spec.rows) if table else list(ladder_run.FAMILIES)
-    expected: Counter[tuple[str, str, int]] = Counter()
-    for (name, _, set_name, seed, fold), group in groups.items():
-        if name not in names or seed not in seeds.get(set_name, ()):
-            raise ReportError(f"a line of {name!r}, set {set_name!r}, seed {seed}")
-        arms = list(ladder_methods.TABLE_ARMS if table else ladder_methods.SET_ARMS)
-        if table and name not in solved(spec):
-            arms.remove(ladder_methods.RIDGE)
-        stress_report._same_cases(group, arms, f"{name} seed {seed} fold {fold}")
-        expected[name, set_name, seed] += 1
-    for name in names:
-        for set_name, set_seeds in seeds.items():
-            for seed in set_seeds:
-                found = expected[name, set_name, seed]
-                if (table and found != stress_run.N_SPLITS) or found == 0:
-                    raise ReportError(f"{name}, seed {seed}: {found} groups of lines")
+    arms = ladder_methods.TABLE_ARMS if table else ladder_methods.SET_ARMS
+    found: dict[tuple[str, str, int], list[tuple[str, int, dict[str, Any]]]] = defaultdict(list)
+    for (name, condition, set_name, seed, fold), group in groups.items():
+        first = stress_report._same_cases(
+            group, arms, f"{name} {condition} seed {seed} fold {fold}"
+        )
+        found[name, set_name, seed].append((condition, fold, first))
+    expected = {
+        (name, set_name, seed)
+        for name in (spec.rows if table else ladder_run.FAMILIES)
+        for set_name, set_seeds in seeds.items()
+        for seed in set_seeds
+    }
+    if set(found) != expected:
+        odd = sorted(set(found) ^ expected)[:3]
+        raise ReportError(f"the repetitions are not those of the protocol, for example {odd}")
+    for (name, _, seed), held in found.items():
+        where = f"{name}, seed {seed}"
+        if table:
+            if sorted(fold for _, fold, _ in held) != list(range(stress_run.N_SPLITS)):
+                raise ReportError(f"{where}: folds {sorted(fold for _, fold, _ in held)}")
+            if sum(first["n_test"] for _, _, first in held) != spec.rows[name]:
+                raise ReportError(f"{where}: the folds do not hold every row once")
+            if any(first["n_train"] + first["n_test"] != spec.rows[name] for _, _, first in held):
+                raise ReportError(f"{where}: a fold does not use every row")
+        else:
+            if sorted(condition for condition, _, _ in held) != sorted(conditions(name)):
+                raise ReportError(f"{where}: conditions {sorted(c for c, _, _ in held)}")
+            sizes = (spec.sizes.train, spec.sizes.test)
+            if any((first["n_train"], first["n_test"]) != sizes for _, _, first in held):
+                raise ReportError(f"{where}: not {sizes} cases to learn from and to answer")
+
+
+def check_run(described: dict[str, Any], spec: Spec) -> None:
+    """Check that the record of the run is that of the run the protocol describes."""
+    quick = spec.scale == "quick"
+    expected = {
+        "scale": spec.scale,
+        "table_arms": list(ladder_methods.TABLE_ARMS),
+        "set_arms": list(ladder_methods.SET_ARMS),
+        "families": list(ladder_run.FAMILIES),
+        "datasets": list(spec.rows),
+        "seeds": {k: list(v) for k, v in spec.seeds.items()},
+        "synthetic_seeds": {k: list(v) for k, v in spec.synthetic_seeds.items()},
+        "memory": ladder_methods.MEMORY,
+        "small": ladder_methods.SMALL,
+        "sample": ladder_methods.SAMPLE,
+    }
+    for field, value in expected.items():
+        if described.get(field) != value:
+            raise ReportError(f"run.json: {field} is {described.get(field)!r}, not {value!r}")
+    if not quick and described["uncommitted_changes"]:
+        raise ReportError("run.json: the run was made from a tree with uncommitted changes")
 
 
 def reproduced(lines: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[int, int]:
@@ -188,6 +235,20 @@ def reproduced(lines: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tup
     return shared, same
 
 
+def check_reproduced(
+    lines: list[dict[str, Any]], theirs: list[dict[str, Any]], bars: Sequence[str]
+) -> int:
+    """Check that every line of a bar of the stress benchmark is the line it wrote; count them."""
+    expected = sum(entry["arm"] in bars for entry in lines)
+    shared, same = reproduced(lines, theirs)
+    if shared != expected or same != shared:
+        raise ReportError(
+            f"of {expected} lines of the arms of the stress benchmark, it wrote {shared} "
+            f"and {same} are the same there"
+        )
+    return same
+
+
 def over(scores: Values, names: Sequence[str], arm: str) -> dict[str, npt.NDArray[np.float64]]:
     """Return, for each set of seeds, the mean over ``names`` of an arm at each repetition."""
     return {
@@ -208,92 +269,132 @@ def _shown(d: Difference) -> str:
     return f"{d.mean:+.4f} (z {stress_report._z(d)})"
 
 
-def _at_least(d: Difference, least: float, resolved: bool) -> bool:
-    return d.mean >= least and (not resolved or d.z >= stress_report.Z_RESOLVED)
+def _above(d: Difference, least: float) -> bool:
+    """Say whether a difference is at least ``least`` and at least 3 standard errors above 0."""
+    return d.mean >= least and d.z >= stress_report.Z_RESOLVED
+
+
+def closed(
+    scores: Values, names: Sequence[str], arm: str, low: Mapping[str, str], high: str
+) -> tuple[Difference, float, float]:
+    """Say how much of the gap from a low bar to a high one an arm closes, on ``names``.
+
+    ``low``: the low bar of each dataset. Returns the margin by which the arm is above the
+    middle of the gap, the gap, and the share of it the arm closes.
+    """
+    sets = ("noise", "decision")
+    risen = {
+        s: np.mean([scores[n, "", arm][s] - scores[n, "", low[n]][s] for n in names], axis=0)
+        for s in sets
+    }
+    gap_ = {
+        s: np.mean([scores[n, "", high][s] - scores[n, "", low[n]][s] for n in names], axis=0)
+        for s in sets
+    }
+    margin = stress_report.difference(*(risen[s] - 0.5 * gap_[s] for s in sets))
+    whole = float(np.mean(gap_["decision"]))
+    return margin, whole, float(np.mean(risen["decision"])) / whole if whole > 0 else float("nan")
+
+
+def _closed(margin: Difference, whole: float, share: float) -> str:
+    if whole <= 0:
+        return f"no gap to close: {whole:+.4f}"
+    return f"{share:.0%} of a gap of {whole:+.4f}; margin {_shown(margin)}"
 
 
 def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
     """Return the predictions of the protocol on the datasets, each with what was found."""
     everything = list(spec.rows)
-    small = solved(spec)
-    ladder = gap(scores, spec.heavy, PRIMARY, FIRST_ORDER)
-    above_lr = over(scores, spec.heavy, PRIMARY)
-    lr, trees = over(scores, spec.heavy, "lr"), over(scores, spec.heavy, "gbt_tuned")
-    closed = stress_report.difference(
-        *((above_lr[s] - lr[s]) - 0.5 * (trees[s] - lr[s]) for s in ("noise", "decision"))
-    )
-    to_close = float(np.mean(trees["decision"] - lr["decision"]))
-    share = float(np.mean(above_lr["decision"] - lr["decision"])) / to_close if to_close else 0.0
-    enough = gap(scores, spec.enough, PRIMARY, "lr")
-    neighbours = gap(scores, everything, PRIMARY, "tw_knn")
-    hcbr = gap(scores, everything, PRIMARY, "hcbr")
-    default_trees = gap(scores, everything, PRIMARY, "gbt")
-    thermometer = gap(scores, everything, "t_kvA", "s_kvA")
-    weighted = gap(scores, everything, PRIMARY, "t_kvA")
-    found = [
+    pairs = gap(scores, spec.heavy, "s_kv2_ridge", "s_kv1_ridge")
+    no_loss = gap(scores, spec.enough, "s_kv2_ridge", "s_kv1_ridge")
+    first = dict.fromkeys(spec.heavy, "s_kv1_ridge")
+    ladder, ladder_gap, ladder_share = closed(scores, spec.heavy, "s_kvA_ridge", first, "gbt_3k")
+    cells = gap(scores, everything, SOLVED, "s_kvA_ridge")
+    solving = gap(scores, everything, SOLVED, "tw_kvA_3k")
+    steep = gap(scores, everything, COUNTED, "tw_kv1")
+    neighbours = gap(scores, everything, COUNTED, "tw_knn")
+    hcbr = gap(scores, everything, COUNTED, "hcbr")
+    enough = gap(scores, spec.enough, COUNTED, "lr")
+    reach, reach_gap, reach_share = closed(scores, spec.heavy, COUNTED, spec.linear, "gbt_tuned")
+    trees = gap(scores, everything, COUNTED, "gbt")
+    same_rows = gap(scores, everything, SOLVED, "gbt_3k")
+    return [
         Prediction(
-            "T1",
-            f"interaction-heavy datasets: {PRIMARY} is at least 0.02 above {FIRST_ORDER}, resolved",
-            _at_least(ladder, 0.02, True),
-            _shown(ladder),
+            "L1",
+            "interaction-heavy: s_kv2_ridge is at least 0.01 above s_kv1_ridge, by 3 standard "
+            "errors",
+            _above(pairs, 0.01),
+            _shown(pairs),
         ),
         Prediction(
-            "T2",
-            f"interaction-heavy datasets: {PRIMARY} closes at least half of the gap from lr to "
-            "gbt_tuned",
-            closed.mean >= 0,
-            f"{share:.0%} of a gap of {to_close:+.4f}; margin {_shown(closed)}",
+            "L2",
+            "linear-enough: s_kv2_ridge is at most 0.005 below s_kv1_ridge",
+            no_loss.mean >= -0.005,
+            _shown(no_loss),
         ),
         Prediction(
-            "T3",
-            f"linear-enough datasets: {PRIMARY} is at most 0.005 below lr",
+            "L3",
+            "interaction-heavy: s_kvA_ridge closes at least half of the gap from s_kv1_ridge to "
+            "gbt_3k",
+            ladder_gap > 0 and ladder.mean >= 0,
+            _closed(ladder, ladder_gap, ladder_share),
+        ),
+        Prediction(
+            "L4",
+            f"all: {SOLVED} is at least 0.005 above s_kvA_ridge",
+            cells.mean >= 0.005,
+            _shown(cells),
+        ),
+        Prediction(
+            "L5",
+            f"all: {SOLVED} is at least 0.005 above tw_kvA_3k, by 3 standard errors",
+            _above(solving, 0.005),
+            _shown(solving),
+        ),
+        Prediction(
+            "C1",
+            f"all: {COUNTED} is at least 0.02 above tw_kv1, by 3 standard errors",
+            _above(steep, 0.02),
+            _shown(steep),
+        ),
+        Prediction(
+            "C2",
+            f"all: {COUNTED} is at least 0.01 above tw_knn, by 3 standard errors",
+            _above(neighbours, 0.01),
+            _shown(neighbours),
+        ),
+        Prediction(
+            "B1",
+            f"all: {COUNTED} is at least 0.02 above hcbr, by 3 standard errors",
+            _above(hcbr, 0.02),
+            _shown(hcbr),
+        ),
+        Prediction(
+            "B2",
+            f"linear-enough: {COUNTED} is at most 0.005 below lr",
             enough.mean >= -0.005,
             _shown(enough),
         ),
         Prediction(
-            "T4",
-            f"all datasets: {PRIMARY} is at least 0.01 above tw_knn, resolved",
-            _at_least(neighbours, 0.01, True),
-            _shown(neighbours),
+            "B3",
+            f"interaction-heavy: {COUNTED} closes at least half of the gap from the better "
+            "logistic regression to gbt_tuned",
+            reach_gap > 0 and reach.mean >= 0,
+            _closed(reach, reach_gap, reach_share),
         ),
         Prediction(
-            "T5",
-            f"all datasets: {PRIMARY} is at least 0.02 above hcbr, resolved",
-            _at_least(hcbr, 0.02, True),
-            _shown(hcbr),
+            "B4",
+            f"all: {COUNTED} is at most 0.01 below gbt",
+            trees.mean >= -0.01,
+            _shown(trees),
         ),
         Prediction(
-            "T6",
-            f"all datasets: {PRIMARY} is at most 0.01 below gbt",
-            default_trees.mean >= -0.01,
-            _shown(default_trees),
-        ),
-        Prediction(
-            "T8",
-            "all datasets: t_kvA is at least 0.005 above s_kvA",
-            thermometer.mean >= 0.005,
-            _shown(thermometer),
-        ),
-        Prediction(
-            "T9",
-            f"all datasets: {PRIMARY} is not below t_kvA",
-            weighted.mean >= 0,
-            _shown(weighted),
+            "B5",
+            f"all: {SOLVED} is at most 0.01 below gbt_3k",
+            same_rows.mean >= -0.01,
+            _shown(same_rows),
         ),
     ]
-    if small:
-        ridge = gap(scores, small, ladder_methods.RIDGE, PRIMARY)
-        found.insert(
-            6,
-            Prediction(
-                "T7",
-                f"datasets of at most {ladder_methods.RIDGE_ROWS} training rows: "
-                f"{ladder_methods.RIDGE} is at least 0.005 above {PRIMARY}, resolved",
-                _at_least(ridge, 0.005, True),
-                _shown(ridge),
-            ),
-        )
-    return found
 
 
 def _mean(scores: Values, family: str, condition: str, arm: str) -> float:
@@ -302,57 +403,51 @@ def _mean(scores: Values, family: str, condition: str, arm: str) -> float:
 
 def synthetic_predictions(scores: Values) -> list[Prediction]:
     """Return the predictions of the protocol on the made-up problems."""
-    table, sets = "encoding=table", "encoding=set"
-    first, low = (
-        _mean(scores, "xor", table, "s_kv1"),
-        [_mean(scores, "xor", table, arm) for arm in ("s_kv2", "s_kv3")],
-    )
-    every = _mean(scores, "xor", table, "s_kvA")
-    trees = _mean(scores, "xor", table, "gbt")
-    on_sets = _mean(scores, "xor", sets, "s_kvA")
-    noisy = "flipped=0.3"
-    order = stress_report.compare(
-        scores, ("label_noise", noisy, "s_kvA"), ("label_noise", noisy, "s_kv1")
-    )
-    trained = stress_report.compare(
-        scores, ("label_noise", noisy, "s_kvA"), ("label_noise", noisy, "hcbr")
-    )
+    table, noisy = "encoding=table", "flipped=0.3"
+
+    def xor(arm: str) -> float:
+        return _mean(scores, "xor", table, arm)
+
+    def flipped(a: str, b: str) -> Difference:
+        return stress_report.compare(scores, ("label_noise", noisy, a), ("label_noise", noisy, b))
+
     return [
         Prediction(
             "M1",
-            "exclusive or, table encoding: s_kv1 is between 0.45 and 0.55, s_kvA at least 0.70",
-            0.45 <= first <= 0.55 and every >= 0.70,
-            f"s_kv1 {first:.4f}, s_kvA {every:.4f}",
+            "exclusive or, table encoding: s_kv1_ridge is between 0.45 and 0.55, s_kv2_ridge at "
+            "least 0.90",
+            0.45 <= xor("s_kv1_ridge") <= 0.55 and xor("s_kv2_ridge") >= 0.90,
+            f"s_kv1_ridge {xor('s_kv1_ridge'):.4f}, s_kv2_ridge {xor('s_kv2_ridge'):.4f}",
         ),
         Prediction(
             "M2",
-            "exclusive or, table encoding: s_kv2 and s_kv3 are below 0.60",
-            max(low) < 0.60,
-            f"s_kv2 {low[0]:.4f}, s_kv3 {low[1]:.4f}",
+            "exclusive or, table encoding: s_kv2 is below 0.60 and s_kvA at least 0.70",
+            xor("s_kv2") < 0.60 and xor("s_kvA") >= 0.70,
+            f"s_kv2 {xor('s_kv2'):.4f}, s_kvA {xor('s_kvA'):.4f}",
         ),
         Prediction(
             "M3",
-            "exclusive or, set encoding: s_kvA is at least 0.60",
-            on_sets >= 0.60,
-            f"{on_sets:.4f}",
+            "exclusive or, table encoding: s_kvA is at least 0.05 below s_kv2_ridge",
+            xor("s_kvA") <= xor("s_kv2_ridge") - 0.05,
+            f"s_kvA {xor('s_kvA'):.4f}, s_kv2_ridge {xor('s_kv2_ridge'):.4f}",
         ),
         Prediction(
             "M4",
-            "exclusive or, table encoding: s_kvA is at least 0.05 below gbt",
-            every <= trees - 0.05,
-            f"s_kvA {every:.4f}, gbt {trees:.4f}",
+            "30 % of the labels flipped: s_kvA is at most 0.01 below s_kv1",
+            flipped("s_kvA", "s_kv1").mean >= -0.01,
+            _shown(flipped("s_kvA", "s_kv1")),
         ),
         Prediction(
             "M5",
-            "30 % of the labels flipped: s_kvA is at most 0.01 below s_kv1",
-            order.mean >= -0.01,
-            _shown(order),
+            "30 % of the labels flipped: s_kv2_ridge is at most 0.02 below s_kv1_ridge",
+            flipped("s_kv2_ridge", "s_kv1_ridge").mean >= -0.02,
+            _shown(flipped("s_kv2_ridge", "s_kv1_ridge")),
         ),
         Prediction(
             "M6",
             "30 % of the labels flipped: s_kvA is at least 0.05 above hcbr",
-            trained.mean >= 0.05,
-            _shown(trained),
+            flipped("s_kvA", "hcbr").mean >= 0.05,
+            _shown(flipped("s_kvA", "hcbr")),
         ),
     ]
 
@@ -369,14 +464,24 @@ def _predictions(found: list[Prediction]) -> list[str]:
     )
 
 
-def _choices(lines: list[dict[str, Any]], names: Sequence[str], arm: str) -> str:
-    """Return the median of the ``rho`` an arm chose on the folds of the decision repetitions."""
+def _choices(lines: list[dict[str, Any]], name: str, arm: str, field: str) -> str:
+    """Return the median of what an arm chose on the folds of the decision repetitions."""
     chosen = [
-        float(entry["choice"].split("rho=")[1].split(",")[0])
+        float(entry["choice"].split(f"{field}=")[1].split(",")[0])
         for entry in lines
-        if entry["arm"] == arm and entry["dataset"] in names and entry["set"] == "decision"
+        if entry["arm"] == arm and entry["dataset"] == name and entry["set"] == "decision"
     ]
     return f"{statistics.median(chosen):g}" if chosen else ""
+
+
+def _differences(
+    scores: Values, groups: Sequence[tuple[str, Sequence[str]]], pairs: Sequence[tuple[str, str]]
+) -> list[str]:
+    return _table(
+        ["first arm", "second arm", *(f"{name} ({len(names)})" for name, names in groups)],
+        [[a, b, *(_shown(gap(scores, names, a, b)) for _, names in groups)] for a, b in pairs],
+        left=2,
+    )
 
 
 def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
@@ -384,13 +489,17 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
     mcc = stress_report.values(lines, "mcc", spec.seeds)
     everything = list(spec.rows)
     between = [n for n in everything if n not in spec.heavy and n not in spec.enough]
-    groups = [
+    groups: list[tuple[str, Sequence[str]]] = [
         ("all", everything),
         ("interaction-heavy", spec.heavy),
         ("linear-enough", spec.enough),
     ]
     if between:
         groups.append(("between", between))
+    stored = spec.all_stored
+    sampled = [name for name in everything if name not in stored]
+    if stored and sampled:
+        groups.append(("all rows stored", stored))
     out = ["## Datasets", "", "### Predictions", ""]
     out += _predictions(table_predictions(auc, spec))
     out += [
@@ -399,6 +508,13 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         "Area under the ROC curve on the held-out rows: the mean over the datasets of a group, "
         "then over the decision repetitions. The last column is the same for the MCC, on all "
         "the datasets.",
+        "",
+        f"A counted read stores at most {ladder_methods.MEMORY} training rows: a sample of them "
+        f"on {len(sampled)} datasets"
+        + (f" ({', '.join(sampled)})" if sampled else "")
+        + f", and all of them on the {len(stored)} others, the group `all rows stored`. The "
+        "arms named `_10k` are fitted on those rows only. A solved read, and the arms named "
+        f"`_3k`, use at most the first {ladder_methods.SMALL}.",
         "",
     ]
     out += _table(
@@ -409,91 +525,114 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
                 *(f"{np.mean(over(auc, names, arm)['decision']):.4f}" for _, names in groups),
                 f"{np.mean(over(mcc, everything, arm)['decision']):.4f}",
             ]
-            for arm in SHOWN
+            for arm in ladder_methods.TABLE_ARMS
         ],
     )
     out += [
-        "### The ladder",
+        "### The ladder of the solved reads",
         "",
-        "Each profile minus the profile of one order on the same cells: mean over the datasets "
-        "of the group and the decision repetitions, with its z from the noise repetitions.",
+        "First arm minus second arm: mean over the datasets of the group and the decision "
+        "repetitions, with its z from the noise repetitions. All these arms store the same "
+        f"rows, at most {ladder_methods.SMALL}.",
         "",
     ]
-    rows = [
+    out += _differences(
+        auc,
+        groups,
         [
-            f"{family}_{profile}",
-            *(
-                _shown(gap(auc, names, f"{family}_{profile}", f"{family}_kv1"))
-                for _, names in groups
-            ),
-        ]
-        for family in ladder_kernel.FAMILIES
-        for profile in ("kv2", "kv3", "kvA", "knn")
-    ]
-    out += _table(["arm", *(name for name, _ in groups)], rows)
-    out += [
-        "### Against the bars",
-        "",
-        f"`{PRIMARY}` minus each bar, the same way.",
-        "",
-    ]
-    out += _table(
-        ["bar", *(name for name, _ in groups)],
+            ("s_kv2_ridge", "s_kv1_ridge"),
+            ("s_kv3_ridge", "s_kv1_ridge"),
+            ("s_kvA_ridge", "s_kv1_ridge"),
+            ("s_kvA_ridge", "s_kv2_ridge"),
+            ("tw_kvA_ridge", "tw_kv1_ridge"),
+            ("tw_kv1_ridge", "s_kv1_ridge"),
+            ("tw_kvA_ridge", "s_kvA_ridge"),
+            ("s_kv1_ridge", "lr_3k"),
+            ("s_kvA_ridge", "s_kvA_3k"),
+            ("tw_kvA_ridge", "tw_kvA_3k"),
+            ("tw_kvA_ridge", "lr_3k"),
+            ("tw_kvA_ridge", "gbt_3k"),
+            ("gbt_3k", "lr_3k"),
+        ],
+    )
+    out += ["### The counted reads", "", "Each profile minus `kv1` on the same cells.", ""]
+    out += _differences(
+        auc,
+        groups,
         [
-            [bar, *(_shown(gap(auc, names, PRIMARY, bar)) for _, names in groups)]
+            (f"{family}_{profile}", f"{family}_kv1")
+            for family in ladder_kernel.FAMILIES
+            for profile in ("kv2", "kv3", "kvA", "knn")
+        ],
+    )
+    out += ["### Against the bars", "", f"`{COUNTED}` minus each bar.", ""]
+    out += _differences(
+        auc,
+        groups,
+        [
+            (COUNTED, bar)
             for bar in (
                 "hcbr",
                 "hcbr_cv",
                 "nb",
                 "lr",
+                "lr_10k",
                 "lr_raw",
                 "tw_knn",
+                "gbt_add",
                 "gbt",
+                "gbt_10k",
                 "gbt_tuned",
                 "cat",
             )
         ],
     )
-    small = solved(spec)
-    if small:
-        out += [
-            "### Solved strengths",
-            "",
-            f"On the {len(small)} datasets of at most {ladder_methods.RIDGE_ROWS} training rows.",
-            "",
-        ]
-        out += _table(
-            ["dataset", PRIMARY, ladder_methods.RIDGE, "difference"],
-            [
-                [
-                    name,
-                    f"{stress_report.mean(auc, (name, '', PRIMARY)):.4f}",
-                    f"{stress_report.mean(auc, (name, '', ladder_methods.RIDGE)):.4f}",
-                    _shown(gap(auc, [name], ladder_methods.RIDGE, PRIMARY)),
-                ]
-                for name in small
-            ],
-        )
+    out += [
+        "The trees themselves: what interactions add to them, and what tuning does.",
+        "",
+    ]
+    out += _differences(
+        auc, groups, [("gbt_tuned", "gbt_add"), ("gbt_tuned", "gbt"), ("cat", "gbt_tuned")]
+    )
     out += [
         "### Dataset by dataset",
         "",
-        "Area under the curve, mean over the decision repetitions. `rho`: the median of what "
-        f"`{PRIMARY}` chose on their folds. `group`: H interaction-heavy, L linear-enough.",
+        "Area under the curve, mean over the decision repetitions. `group`: H interaction-heavy, "
+        "L linear-enough. `stored`: whether a counted read stores every training row. `rho`: "
+        f"the median of what `{COUNTED}` and `{SOLVED}` chose on the folds; `penalty`: that of "
+        f"`{SOLVED}`.",
         "",
     ]
-    arms = ("hcbr", "lr", "lr_raw", FIRST_ORDER, PRIMARY, "tw_knn", "gbt", "gbt_tuned", "cat")
+    arms = (
+        "hcbr",
+        "lr",
+        "s_kv1_ridge",
+        "s_kv2_ridge",
+        "s_kvA_ridge",
+        SOLVED,
+        "gbt_3k",
+        "tw_kv1",
+        COUNTED,
+        "gbt_add",
+        "gbt",
+        "gbt_tuned",
+        "cat",
+    )
     out += _table(
-        ["dataset", "group", *arms, "rho"],
+        ["dataset", "group", "stored", *arms, "rho", "rho", "penalty"],
         [
             [
                 name,
                 "H" if name in spec.heavy else "L" if name in spec.enough else "",
+                "all" if name in stored else "sample",
                 *(f"{stress_report.mean(auc, (name, '', arm)):.4f}" for arm in arms),
-                _choices(lines, [name], PRIMARY),
+                _choices(lines, name, COUNTED, "rho"),
+                _choices(lines, name, SOLVED, "rho"),
+                _choices(lines, name, SOLVED, "penalty"),
             ]
             for name in everything
         ],
-        left=2,
+        left=3,
     )
     return out
 
@@ -511,22 +650,25 @@ def _synthetic_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
     arms = (
         "hcbr",
         "hcbr_0",
-        "nb",
         "lr",
         "s_kv1",
         "s_kv2",
-        "s_kv3",
         "s_kvA",
         "s_knn",
         "sw_kvA",
+        "s_kv1_ridge",
+        "s_kv2_ridge",
+        "s_kv3_ridge",
+        "s_kvA_ridge",
+        "sw_kvA_ridge",
         "gbt",
     )
-    conditions = sorted({(e["dataset"], e["condition"]) for e in lines})
+    found = sorted({(e["dataset"], e["condition"]) for e in lines})
     out += _table(
         ["family", "condition", *arms],
         [
             [family, condition, *(f"{_mean(auc, family, condition, arm):.4f}" for arm in arms)]
-            for family, condition in conditions
+            for family, condition in found
         ],
         left=2,
     )
@@ -534,14 +676,17 @@ def _synthetic_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
 
 
 def report(results: Path, spec: Spec, stress_results: Path | None = STRESS_RESULTS) -> str:
-    """Return the report of the results in ``results``."""
+    """Return the report of the results in ``results``.
+
+    ``stress_results``: where the lines of the stress benchmark are, to check those of its
+    arms against; None not to, as for a quick run, whose seeds it did not run.
+    """
     table = stress_report.read(results / stress_run.FILES["tabarena"])
     made_up = stress_report.read(results / stress_run.FILES["synthetic"])
     check(table, spec, "tabarena")
     check(made_up, spec, "synthetic")
     described = json.loads((results / "run.json").read_text(encoding="utf-8"))
-    if described["scale"] != spec.scale:
-        raise ReportError(f"the run is of scale {described['scale']!r}")
+    check_run(described, spec)
     out = [
         "# Results: order ladder",
         "",
@@ -553,13 +698,16 @@ def report(results: Path, spec: Spec, stress_results: Path | None = STRESS_RESUL
         + f", {described['seconds'] / 3600:.1f} hours on {described['jobs']} processes.",
         f"- {len(table)} lines on the datasets and {len(made_up)} on the made-up problems.",
     ]
-    if stress_results is not None and spec.scale == "full":
-        for part, lines in (("tabarena", table), ("synthetic", made_up)):
+    if stress_results is not None:
+        for part, lines, bars in (
+            ("tabarena", table, ladder_methods.TABLE_BARS),
+            ("synthetic", made_up, ladder_methods.SET_BARS),
+        ):
             theirs = stress_report.read(stress_results / stress_run.FILES[part])
-            shared, same = reproduced(lines, theirs)
+            same = check_reproduced(lines, theirs, bars)
             out.append(
-                f"- Of the lines of the part `{part}`, {shared} are of an arm, a seed and a fold "
-                f"that the stress benchmark also ran: {same} are the same there."
+                f"- The {same} lines of the arms of the stress benchmark in the part `{part}` "
+                "are the lines it wrote."
             )
     out += ["", *_table_sections(table, spec), *_synthetic_sections(made_up, spec)]
     return "\n".join(out).rstrip("\n") + "\n"
@@ -573,7 +721,10 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--quick", action="store_true", help="the results of a --quick run")
     options = parser.parse_args(arguments)
     try:
-        text = report(options.results, quick_spec() if options.quick else full_spec())
+        if options.quick:
+            text = report(options.results, quick_spec(), None)
+        else:
+            text = report(options.results, full_spec())
     except ReportError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

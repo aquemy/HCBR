@@ -64,6 +64,8 @@ NEGLIGIBLE = 40.0
 #: The logarithm of the vote of a class none of whose stored cases shares a cell. Every vote
 #: that is not empty is at least 1, so its logarithm is above this.
 EMPTY = -1000.0
+#: Decimals a score of a vote is rounded to.
+DECIMALS = 9
 #: Cells a column is worth in the thermometer families.
 TOP = 15
 #: The largest weight of a column or of a feature.
@@ -254,6 +256,9 @@ def scores(
     shares a cell with the case to answer votes ``exp(EMPTY)`` times its number of stored cases
     plus one: a case that shares nothing with any stored case gets the odds of the classes.
     ``knn`` scores a share of class 1, to be compared with one half.
+
+    With ``skip``, case ``r`` is the stored case ``skip[r]`` and is answered by the others, the
+    vote of its own class multiplied by ``n / (n - 1)`` for the ``n`` stored cases of that class.
     """
     result = np.zeros((level.shape[0], len(profiles.settings)))
     if level.shape[0] == 0:
@@ -261,9 +266,19 @@ def scores(
     counted, low = counts(level, classes, skip)
     table = profiles.up_to(low + counted.shape[2] - 1)[:, low:]
     votes = _log_votes(counted, table)
+    if skip is not None:
+        # The class of a case answered without itself has one stored case fewer than when
+        # another case is answered. Its vote is scaled back to its full number of cases:
+        # without that, a profile that barely tells one stored case from another ranks the
+        # cases by the class they lost a vote in.
+        of_class = np.bincount(classes, minlength=2).astype(np.float64)
+        own = classes[skip]
+        others = np.maximum(of_class[own] - 1.0, 1.0)
+        votes[np.arange(level.shape[0]), own, :] += np.log(of_class[own] / others)[:, None]
     floor = EMPTY + np.log(counted.sum(axis=2) + 1.0)
     votes = np.where(np.isfinite(votes), votes, floor[:, :, None])
-    result[:, profiles.votes] = votes[:, 1, :] - votes[:, 0, :]
+    # Rounded, so that two cases with the same levels get the same score in any batch.
+    result[:, profiles.votes] = np.round(votes[:, 1, :] - votes[:, 0, :], DECIMALS)
     for j in profiles.neighbours:
         result[:, j] = _neighbour_scores(counted, int(profiles.settings[j].value))
     return result
@@ -388,6 +403,19 @@ def set_levels(
         "s": np.asarray((mine @ theirs).toarray(), dtype=np.int64),
         "sw": np.asarray((weighted @ theirs).toarray(), dtype=np.int64),
     }
+
+
+def kernel(level: Levels, own: Levels, theirs: Levels, profile: Floats) -> Floats:
+    """Return ``phi`` of the levels, divided so that a case with itself gives 1.
+
+    ``own`` and ``theirs``: the level of each case of the rows, and of the columns, with
+    itself. ``profile``: ``log phi`` at every level up to the largest of those. A case that
+    shares nothing with itself gives 0 with every case.
+    """
+    with np.errstate(invalid="ignore"):
+        scaled = profile[level] - 0.5 * profile[own][:, None] - 0.5 * profile[theirs][None, :]
+    values: Floats = np.exp(np.where(np.isfinite(scaled), scaled, -np.inf))
+    return values
 
 
 def batches(rows: int, stored: int) -> list[slice]:

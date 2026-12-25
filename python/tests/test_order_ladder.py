@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "experiments" / "or
 
 import ladder_kernel as kernel
 import ladder_methods as methods
+import ladder_report as report
 import ladder_run as run
 import stress_methods
 import stress_report
@@ -115,6 +116,10 @@ def exact_scores(
             votes = [Fraction(0), Fraction(0)]
             for k, c in zip(levels.tolist(), of.tolist(), strict=True):
                 votes[c] += phi(setting.profile, rho, k)
+            if skip is not None:
+                own = int(classes[skip[r]])
+                n = int((classes == own).sum())
+                votes[own] *= Fraction(n, max(n - 1, 1))
             logs = [
                 log_of(v) if v else kernel.EMPTY + math.log(int((of == c).sum()) + 1)
                 for c, v in enumerate(votes)
@@ -178,17 +183,65 @@ def test_a_class_that_shares_nothing_loses_to_any_class_that_shares() -> None:
     assert got[1] > got[0] > 500
 
 
-def test_answering_without_a_stored_case_is_answering_with_it_removed() -> None:
+def test_answering_without_a_stored_case_scales_its_class_back_to_all_its_cases() -> None:
     rng = np.random.default_rng(4)
     level = rng.integers(0, 12, size=(5, 9))
-    classes = rng.integers(0, 2, size=9).astype(np.int8)
-    profiles = kernel.Profiles(kernel.settings())
+    classes = np.array([0, 1, 1, 0, 1, 0, 1, 1, 0], dtype=np.int8)
+    settings = kernel.settings()
+    profiles = kernel.Profiles(settings)
     skip = np.array([0, 3, 8, 3, 5])
     got = kernel.scores(level, classes, profiles, skip)
+    votes = [j for j, setting in enumerate(settings) if setting.profile != "knn"]
+    others = [j for j, setting in enumerate(settings) if setting.profile == "knn"]
     for r in range(5):
         keep = np.arange(9) != skip[r]
-        want = kernel.scores(level[r : r + 1, keep], classes[keep], profiles)
-        np.testing.assert_allclose(got[r], want[0], rtol=1e-12, atol=1e-12)
+        removed = kernel.scores(level[r : r + 1, keep], classes[keep], profiles)[0]
+        own = int(classes[skip[r]])
+        n = int((classes == own).sum())
+        back = math.log(n / (n - 1)) * (1 if own else -1)
+        np.testing.assert_allclose(got[r, votes], removed[votes] + back, rtol=0, atol=2e-9)
+        np.testing.assert_allclose(got[r, others], removed[others], rtol=1e-12, atol=1e-12)
+
+
+def test_a_flat_profile_does_not_rank_the_stored_cases_by_their_class() -> None:
+    # Every stored case shares the same number of cells with every other: nothing to learn.
+    classes = (np.arange(40) % 4 == 0).astype(np.int8)
+    level = np.full((40, 40), 7, dtype=np.int64)
+    profiles = kernel.Profiles([kernel.Setting("kv1", "", 0.0), kernel.Setting("kvA", "", 1.0)])
+    got = kernel.scores(level, classes, profiles, np.arange(40))
+    assert np.ptp(got[:, 0]) == 0.0
+    assert np.ptp(got[:, 1]) == 0.0
+
+
+def test_two_cases_with_the_same_levels_get_the_same_score_in_any_batch() -> None:
+    rng = np.random.default_rng(5)
+    classes = rng.integers(0, 2, size=50).astype(np.int8)
+    one = rng.integers(0, 9, size=(1, 50))
+    profiles = kernel.Profiles(kernel.settings())
+    alone = kernel.scores(one, classes, profiles)
+    among = kernel.scores(np.vstack([rng.integers(0, 300, size=(6, 50)), one]), classes, profiles)
+    np.testing.assert_array_equal(alone[0], among[-1])
+
+
+def test_the_kernel_of_a_profile_gives_one_for_a_case_with_itself() -> None:
+    rng = np.random.default_rng(6)
+    cases = sp.csr_array((rng.random((30, 12)) < 0.5).astype(np.int64))
+    level = kernel.set_levels(cases, cases, np.ones(12, dtype=np.int64))["s"]
+    own = np.diag(level).copy()
+    for profile, rho in (("kv1", 0.0), ("kv2", 3.0), ("kvA", 1.0)):
+        gram = kernel.kernel(
+            level, own, own, kernel.log_profile(kernel.ORDERS[profile], rho, int(own.max()))
+        )
+        np.testing.assert_allclose(np.diag(gram)[own > 0], 1.0)
+        assert np.linalg.eigvalsh(gram).min() > -1e-9
+        np.testing.assert_array_equal(gram, gram.T)
+
+
+def test_a_case_without_a_cell_has_a_kernel_of_zero_with_every_case() -> None:
+    level = np.array([[0, 0], [0, 3]], dtype=np.int64)
+    own = np.array([0, 3], dtype=np.int64)
+    gram = kernel.kernel(level, own, own, kernel.log_profile(None, 1.0, 3))
+    np.testing.assert_array_equal(gram, [[0.0, 0.0], [0.0, 1.0]])
 
 
 # The cells of a table
@@ -386,108 +439,159 @@ def test_the_merit_takes_more_cases_of_class_one_than_a_small_integer_holds() ->
 # The arms
 
 
+def test_the_ordered_columns_are_placed_by_the_ranks_the_training_rows_have() -> None:
+    train = np.array([[0, 0, 4, 0], [5, 0, 4, 1], [7, 1, 4, 2], [-1, 1, 4, 2]], dtype=np.int32)
+    other = np.array([[3, 1, 2, 2], [9, 0, 9, 0], [-1, -1, -1, -1], [7, 1, 4, 1]], dtype=np.int32)
+    ordered = methods.place(train, other, np.array([9, 0, 9, 2], dtype=np.int64))
+    # The first column has three ranks among ten; the second is not ordered; the third has one
+    # rank and is left as it is; the fourth has all its ranks.
+    assert ordered.tolist() == [True, False, False, True]
+    assert train[:, 0].tolist() == [0, 7, 15, -1]
+    assert other[:, 0].tolist() == [7, 15, -1, 15]
+    assert train[:, 1].tolist() == [0, 0, 1, 1]
+    assert other[:, 2].tolist() == [2, 9, -1, 4]
+    assert train[:, 3].tolist() == [0, 7, 15, 15]
+    assert other[:, 3].tolist() == [15, 0, -1, 7]
+
+
+def test_the_weights_stay_at_one_when_no_column_has_merit() -> None:
+    rng = np.random.default_rng(11)
+    codes = rng.integers(0, 3, size=(400, 30)).astype(np.int32)
+    labels = rng.integers(0, 2, size=400).astype(np.int8)
+    merit = methods.merits(codes, labels)
+    assert 0 < merit.max() < methods.FULL_MERIT / 2
+    assert methods.merit_weights(codes, labels).max() <= 2
+    told = codes.copy()
+    told[:, 0] = labels
+    weights = methods.merit_weights(told, labels)
+    assert weights[0] == kernel.HEAVIEST
+    assert (weights[1:] == 1).all()
+
+
 def xor_table(rng: np.random.Generator, n: int, noise: int) -> tuple[sp.csr_array, np.ndarray]:
     present = rng.random((n, 2 + noise)) < 0.5
     return stress_synthetic._table(present), (present[:, 0] ^ present[:, 1]).astype(np.int8)
 
 
-def test_a_vote_of_one_order_is_blind_to_an_exclusive_or_and_one_of_every_order_is_not() -> None:
+def area(truth: np.ndarray, answer: stress_methods.Answer) -> float:
+    return float(roc_auc_score(truth, answer.score))
+
+
+def test_a_read_of_one_order_is_blind_to_an_exclusive_or() -> None:
     rng = np.random.default_rng(12)
     train, labels = xor_table(rng, 600, 4)
     test, truth = xor_table(rng, 400, 4)
-    answers = methods.set_votes(train, labels, test)
-    assert abs(roc_auc_score(truth, answers["s_kv1"].score) - 0.5) < 0.08
-    assert roc_auc_score(truth, answers["s_kvA"].score) > 0.95
+    answers = methods.set_reads(train, labels, test)
+    assert tuple(answers) == methods.SET_READS
+    # Counted: one order is blind, every order is not.
+    assert abs(area(truth, answers["s_kv1"]) - 0.5) < 0.08
+    assert area(truth, answers["s_kvA"]) > 0.95
     assert answers["s_kv1"].choice == ""
-    assert answers["s_kvA"].choice.startswith("rho=")
     assert float(answers["s_kvA"].choice.removeprefix("rho=")) > 0
+    # Solved: one order is blind, two orders are enough.
+    assert abs(area(truth, answers["s_kv1_ridge"]) - 0.5) < 0.08
+    assert area(truth, answers["s_kv2_ridge"]) > 0.99
+    assert answers["s_kv1_ridge"].choice.startswith("penalty=")
+    assert answers["s_kv2_ridge"].choice.startswith("rho=")
 
 
-def test_each_arm_chooses_its_setting_on_the_stored_cases_alone() -> None:
+def test_each_read_chooses_its_setting_on_the_stored_cases_alone() -> None:
     rng = np.random.default_rng(13)
     train, labels = xor_table(rng, 300, 3)
     test, _ = xor_table(rng, 50, 3)
     other, _ = xor_table(rng, 70, 3)
-    first = methods.set_votes(train, labels, test)
-    second = methods.set_votes(train, labels, other)
+    first = methods.set_reads(train, labels, test)
+    second = methods.set_reads(train, labels, other)
     assert {arm: a.choice for arm, a in first.items()} == {
         arm: a.choice for arm, a in second.items()
     }
 
 
-def test_the_chosen_setting_is_the_best_of_the_stored_cases_each_answered_by_the_others() -> None:
+def test_a_counted_read_chooses_the_setting_that_answers_the_stored_cases_best() -> None:
     rng = np.random.default_rng(14)
     train, labels = xor_table(rng, 120, 2)
     test, _ = xor_table(rng, 10, 2)
-    answers = methods.set_votes(train, labels, test)
-    weights = np.ones(train.shape[1], dtype=np.int64)
-    level = kernel.set_levels(train, train, weights)["s"]
+    answers = methods.set_reads(train, labels, test)
+    level = kernel.set_levels(train, train, np.ones(train.shape[1], dtype=np.int64))["s"]
     settings = [s for s in kernel.settings() if s.profile == "kvA"]
+    of_class = np.bincount(labels, minlength=2)
     areas = []
     for setting in settings:
-        score = [
-            kernel.scores(
+        score = []
+        for r in range(len(labels)):
+            removed = kernel.scores(
                 np.delete(level[r : r + 1], r, axis=1),
                 np.delete(labels, r),
                 kernel.Profiles([setting]),
             )[0, 0]
-            for r in range(len(labels))
-        ]
+            n = int(of_class[labels[r]])
+            back = math.log(n / (n - 1)) * (1 if labels[r] else -1)
+            score.append(round(removed + back, kernel.DECIMALS))
         areas.append(roc_auc_score(labels, score))
     assert answers["s_kvA"].choice == settings[int(np.argmax(areas))].choice
 
 
-def test_the_votes_store_the_first_cases_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_reads_store_the_first_cases_only(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(15)
     train, labels = xor_table(rng, 200, 2)
     test, _ = xor_table(rng, 30, 2)
     monkeypatch.setattr(methods, "MEMORY", 80)
     monkeypatch.setattr(methods, "SAMPLE", 50)
-    capped = methods.set_votes(train, labels, test)
+    monkeypatch.setattr(methods, "SMALL", 60)
+    capped = methods.set_reads(train, labels, test)
+    # The family `s` takes no weight, so nothing of a case after the stored ones reaches it.
     scrambled = labels.copy()
     scrambled[80:] = 1 - scrambled[80:]
-    # The weights of the features come from every training case; here they are all 1 anyway.
-    again = methods.set_votes(train, scrambled, test)
-    np.testing.assert_array_equal(capped["s_kvA"].score, again["s_kvA"].score)
+    again = methods.set_reads(train, scrambled, test)
+    for arm in ("s_kv1", "s_kvA", "s_knn"):
+        np.testing.assert_array_equal(capped[arm].score, again[arm].score)
+    scrambled = labels.copy()
+    scrambled[60:] = 1 - scrambled[60:]
+    again = methods.set_reads(train, scrambled, test)
+    for arm in ("s_kv1_ridge", "s_kv2_ridge", "s_kvA_ridge"):
+        np.testing.assert_array_equal(capped[arm].score, again[arm].score)
+        assert capped[arm].choice == again[arm].choice
 
 
-def test_the_solved_strengths_leave_a_case_out_as_a_fit_without_it_does() -> None:
+def test_the_solved_strengths_are_a_ridge_regression_at_the_setting_that_held_out_best() -> None:
     rng = np.random.default_rng(16)
-    n = 40
-    features = rng.random((n, 12)) < 0.5
-    cases = sp.csr_array(features.astype(np.float64))
+    n = 90
+    features = rng.random((n, 8)) < 0.5
+    cases = sp.csr_array(features.astype(np.int64))
     classes = (features[:, 0] ^ features[:, 1]).astype(np.int8)
-    weights = np.ones(12, dtype=np.int64)
-    level = kernel.set_levels(cases, cases, weights)["s"]
+    level = kernel.set_levels(cases, cases, np.ones(8, dtype=np.int64))["s"]
     own = np.diag(level).copy()
-    setting = kernel.Setting("kvA", "rho=1.0", 1.0)
-    profile = kernel.log_profile(None, 1.0, int(own.max()))
-    gram = methods._kernel(level, own, own, profile)
-    assert np.linalg.eigvalsh(gram).min() > -1e-9
-    np.testing.assert_allclose(np.diag(gram), 1.0)
     target = 2.0 * classes - 1.0
+    fit = 60
 
-    def levels(rows: slice) -> dict[str, np.ndarray]:
-        return {"s": level[rows]}
+    read = methods.solve(level, own, classes, "kv2")
+    assert read.setting.value in methods.RIDGE_RHOS
+    assert read.penalty in methods.PENALTIES
+    assert read.choice == f"rho={read.setting.value!r},penalty={read.penalty!r}"
 
-    answer = methods.solved_strengths(classes, own, levels, own, levels, "s", setting)
-    penalty = float(answer.choice.split("penalty=")[1])
-    assert penalty in methods.RIDGE_GRID
-    strength = np.linalg.solve(gram + penalty * np.eye(n), target)
-    np.testing.assert_allclose(answer.score, gram @ strength, rtol=1e-8, atol=1e-8)
+    best: tuple[float, float, float] = (-1.0, 0.0, 0.0)
+    for rho in methods.RIDGE_RHOS:
+        gram = kernel.kernel(level, own, own, kernel.log_profile(2, rho, int(own.max())))
+        for penalty in methods.PENALTIES:
+            strength = np.linalg.solve(gram[:fit, :fit] + penalty * np.eye(fit), target[:fit])
+            held = float(roc_auc_score(classes[fit:], gram[fit:, :fit] @ strength))
+            if held > best[0]:
+                best = (held, rho, penalty)
+    assert (read.setting.value, read.penalty) == best[1:]
 
-    def left_out(penalty: float) -> float:
-        scores = []
-        for i in range(n):
-            keep = np.arange(n) != i
-            fitted = np.linalg.solve(
-                gram[np.ix_(keep, keep)] + penalty * np.eye(n - 1), target[keep]
-            )
-            scores.append(gram[i, keep] @ fitted)
-        return float(roc_auc_score(classes, scores))
+    gram = kernel.kernel(level, own, own, read.profile)
+    want = np.linalg.solve(gram + read.penalty * np.eye(n), target)
+    np.testing.assert_allclose(read.strength, want, rtol=1e-8, atol=1e-10)
 
-    areas = [left_out(p) for p in methods.RIDGE_GRID]
-    assert penalty == methods.RIDGE_GRID[int(np.argmax(areas))]
+
+def test_a_solved_read_of_one_order_has_no_rho() -> None:
+    rng = np.random.default_rng(17)
+    features = rng.random((60, 6)) < 0.5
+    cases = sp.csr_array(features.astype(np.int64))
+    level = kernel.set_levels(cases, cases, np.ones(6, dtype=np.int64))["s"]
+    read = methods.solve(level, np.diag(level).copy(), features[:, 0].astype(np.int8), "kv1")
+    assert read.setting.choice == ""
+    assert read.choice == f"penalty={read.penalty!r}"
 
 
 def quick_table() -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray]:
@@ -498,18 +602,31 @@ def quick_table() -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray]:
 
 def test_the_arms_of_the_stress_benchmark_are_answered_by_its_code() -> None:
     train, labels, test, _ = quick_table()
-    here = methods.table_arms(train, labels, test, 9000, ("hcbr", "lr", "gbt"))
-    there = stress_methods.table_arms(train, labels, test, 9000, ("hcbr", "lr", "gbt"))
-    for arm in ("hcbr", "lr", "gbt"):
+    here = methods.table_arms(train, labels, test, 9000, methods.TABLE_BARS)
+    there = stress_methods.table_arms(train, labels, test, 9000, methods.TABLE_BARS)
+    for arm in methods.TABLE_BARS:
         np.testing.assert_array_equal(here[arm].score, there[arm].score)
         np.testing.assert_array_equal(here[arm].predicted, there[arm].predicted)
         assert here[arm].choice == there[arm].choice
+
+
+def test_a_bar_on_the_stored_rows_is_fitted_on_those_rows_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    train, labels, test, _ = quick_table()
+    monkeypatch.setattr(methods, "ROW_BARS", {"lr_3k": ("lr", 70), "gbt_10k": ("gbt", 110)})
+    here = methods.table_arms(train, labels, test, 9000, ("lr_3k", "gbt_10k"))
+    for arm, of, rows in (("lr_3k", "lr", 70), ("gbt_10k", "gbt", 110)):
+        there = stress_methods.table_arms(train.iloc[:rows], labels[:rows], test, 9000, (of,))
+        np.testing.assert_array_equal(here[arm].score, there[of].score)
+        assert here[arm].choice == there[of].choice
 
 
 def test_every_arm_answers_a_table() -> None:
     train, labels, test, truth = quick_table()
     answers = methods.table_arms(train, labels, test, 9000)
     assert tuple(answers) == methods.TABLE_ARMS
+    assert len(set(methods.TABLE_ARMS)) == len(methods.TABLE_ARMS)
     for arm, answer in answers.items():
         assert answer.score.shape == truth.shape, arm
         assert np.all(np.isfinite(answer.score)), arm
@@ -517,45 +634,74 @@ def test_every_arm_answers_a_table() -> None:
     for family in kernel.FAMILIES:
         assert answers[f"{family}_kv1"].choice == ""
         assert answers[f"{family}_knn"].choice.startswith("k=")
-    assert "penalty=" in answers[methods.RIDGE].choice
+    for which in methods.TABLE_RIDGES:
+        assert "penalty=" in answers[methods.ridge(*which)].choice
     assert answers["gbt_tuned"].choice.startswith("setting=")
+    assert answers["gbt_add"].choice.startswith("trees=")
+    # Fewer rows than the smallest store: the reads of the small store are those of the large.
+    for family, profile in methods.SMALL_VOTES:
+        np.testing.assert_array_equal(
+            answers[methods.small_vote(family, profile)].score, answers[f"{family}_{profile}"].score
+        )
     again = methods.table_arms(train, labels, test, 9000)
     for arm in methods.TABLE_ARMS:
         np.testing.assert_array_equal(answers[arm].score, again[arm].score)
 
 
-def test_the_solved_strengths_are_left_out_of_a_large_table(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_additive_trees_have_one_split_each() -> None:
     train, labels, test, _ = quick_table()
-    monkeypatch.setattr(methods, "RIDGE_ROWS", len(labels) - 1)
-    answers = methods.table_arms(train, labels, test, 9000, ("tw_kvA", methods.RIDGE))
-    assert tuple(answers) == ("tw_kvA",)
+    plain_train, plain_test = stress_methods._plain(train), stress_methods._plain(test)
+    _, categories = stress_methods.split_columns(plain_train)
+    a, b = stress_methods._for_boosting(plain_train, plain_test, categories)
+    answer = methods.additive_boosting(a, labels, b, 9000)
+    trees = int(answer.choice.removeprefix("trees="))
+    assert 1 <= trees <= methods.MOST_STUMPS
+    model = methods._boosted(9000, trees, {"num_leaves": 2}).fit(a, labels)
+    assert set(model.booster_.trees_to_dataframe().groupby("tree_index").size()) <= {1, 3}
+    np.testing.assert_array_equal(answer.score, model.predict(b, raw_score=True))
 
 
-def test_the_votes_of_a_table_see_the_first_training_rows_as_stored_cases(
+def test_the_reads_of_a_table_see_the_first_training_rows_as_stored_cases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     train, labels, test, _ = quick_table()
     cells_train, cells_test = stress_methods.cells(train), stress_methods.cells(test)
     monkeypatch.setattr(methods, "MEMORY", 60)
     monkeypatch.setattr(methods, "SAMPLE", 40)
-    got = methods.table_votes(cells_train, labels, cells_test, False)
+    monkeypatch.setattr(methods, "SMALL", 45)
+    got = methods.table_reads(cells_train, labels, cells_test)
+    assert tuple(got) == methods.TABLE_READS
 
     encoder = FeatureSetEncoder(n_bins=stress_methods.BINS).fit(cells_train)
     codes = methods.column_codes(encoder, encoder.transform(cells_train))
     answer = methods.column_codes(encoder, encoder.transform(cells_test))
     weights = methods.merit_weights(codes, labels)
-    steps = methods.column_steps(encoder)
-    for j in np.flatnonzero(steps):
-        codes[:, j] = kernel.positions(codes[:, j], int(steps[j]))
-        answer[:, j] = kernel.positions(answer[:, j], int(steps[j]))
-    level = kernel.table_levels(answer, codes[:60], kernel.Table(steps > 0, weights))["tw"]
-    rho = float(got["tw_kvA"].choice.removeprefix("rho="))
-    want = kernel.scores(level, labels[:60], kernel.Profiles([kernel.Setting("kvA", "", rho)]))[
-        :, 0
-    ]
-    np.testing.assert_allclose(got["tw_kvA"].score, want, rtol=1e-12, atol=1e-12)
+    ordered = methods.place(codes, answer, methods.column_steps(encoder))
+    table = kernel.Table(ordered, weights)
+
+    def counted(arm: str, rows: int) -> np.ndarray:
+        level = kernel.table_levels(answer, codes[:rows], table)["tw"]
+        rho = float(got[arm].choice.removeprefix("rho="))
+        return kernel.scores(
+            level, labels[:rows], kernel.Profiles([kernel.Setting("kvA", "", rho)])
+        )[:, 0]
+
+    np.testing.assert_array_equal(got["tw_kvA"].score, counted("tw_kvA", 60))
+    np.testing.assert_array_equal(got["tw_kvA_3k"].score, counted("tw_kvA_3k", 45))
+
+    level = kernel.table_levels(codes[:45], codes[:45], table)["tw"]
+    worth = kernel.TOP * weights
+    own = (codes[:45] >= 0) @ worth
+    np.testing.assert_array_equal(np.diag(level), own)
+    read = methods.solve(level, own, labels[:45], "kvA", int(((answer >= 0) @ worth).max()))
+    assert got["tw_kvA_ridge"].choice == read.choice
+    gram = kernel.kernel(
+        kernel.table_levels(answer, codes[:45], table)["tw"],
+        (answer >= 0) @ worth,
+        own,
+        read.profile,
+    )
+    np.testing.assert_allclose(got["tw_kvA_ridge"].score, gram @ read.strength, rtol=1e-12)
 
 
 def test_every_arm_answers_sets() -> None:
@@ -588,7 +734,7 @@ def test_the_settings_of_the_tuned_trees() -> None:
         assert 4 <= setting["num_leaves"] <= 128
 
 
-# The run
+# The run and its report
 
 
 def test_the_run_takes_the_seeds_of_the_stress_benchmark() -> None:
@@ -599,24 +745,133 @@ def test_the_run_takes_the_seeds_of_the_stress_benchmark() -> None:
     assert len(quick) == len(set(quick)) == 4 * (len(stress_run.QUICK_DATASETS) + len(run.FAMILIES))
 
 
-def test_the_quick_run_writes_a_line_for_every_arm(tmp_path: Path) -> None:
-    assert run.main(["--quick", "--jobs", "1", "--output", str(tmp_path)]) == 0
-    table = stress_report.read(tmp_path / "tabarena.csv.xz")
-    made_up = stress_report.read(tmp_path / "synthetic.csv.xz")
+def test_the_groups_of_datasets_are_datasets_of_the_benchmark() -> None:
+    spec = report.full_spec()
+    assert len(spec.rows) == 30
+    assert len(spec.heavy) == 7
+    assert len(spec.enough) == 18
+    assert set(spec.heavy) | set(spec.enough) <= set(spec.rows)
+    assert not set(spec.heavy) & set(spec.enough)
+    assert set(spec.linear) == set(spec.heavy)
+    assert set(spec.linear.values()) <= {"lr", "lr_raw"}
+    assert len(spec.all_stored) == 21
+
+
+@pytest.fixture(scope="module")
+def quick_results(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    results = tmp_path_factory.mktemp("ladder")
+    assert run.main(["--quick", "--jobs", "1", "--output", str(results)]) == 0
+    return results
+
+
+def test_the_quick_run_writes_a_line_for_every_arm(quick_results: Path) -> None:
+    table = stress_report.read(quick_results / "tabarena.csv.xz")
+    made_up = stress_report.read(quick_results / "synthetic.csv.xz")
     assert {entry["arm"] for entry in table} == set(methods.TABLE_ARMS)
     assert {entry["arm"] for entry in made_up} == set(methods.SET_ARMS)
     assert {entry["dataset"] for entry in made_up} == set(run.FAMILIES)
     assert len(table) == 2 * 4 * 3 * len(methods.TABLE_ARMS)
-    assert all(
-        entry["tp"] + entry["fp"] + entry["fn"] + entry["tn"] == entry["n_test"] for entry in table
-    )
     # The lines of an arm of the stress benchmark are those its own run writes.
-    theirs = {
-        (e["dataset"], e["seed"], e["fold"], e["arm"]): e
-        for e in stress_run.tabarena_repetition("quick_a", "noise", 9000, "quick")
-    }
-    for entry in table:
-        key = (entry["dataset"], entry["seed"], entry["fold"], entry["arm"])
-        if key in theirs:
-            assert float(theirs[key]["auc"]) == entry["auc"]
-            assert theirs[key]["choice"] == entry["choice"]
+    theirs = [
+        {**line, "auc": float(line["auc"])}
+        for line in stress_run.tabarena_repetition("quick_a", "noise", 9000, "quick")
+    ]
+    mine = [e for e in table if e["dataset"] == "quick_a" and e["seed"] == 9000]
+    for field in ("tp", "fp", "fn", "tn", "n_train", "n_test", "fold", "seed"):
+        for line in theirs:
+            line[field] = int(line[field])
+    shared, same = report.reproduced(mine, theirs)
+    assert shared == same == 3 * len(methods.TABLE_BARS)
+    assert report.check_reproduced(mine, theirs, methods.TABLE_BARS) == shared
+
+
+def test_the_report_of_the_quick_run_has_every_prediction(quick_results: Path) -> None:
+    text = report.report(quick_results, report.quick_spec(), None)
+    for name in ("L1", "L2", "L3", "L4", "L5", "C1", "C2", "B1", "B2", "B3", "B4", "B5"):
+        assert f"| {name} |" in text
+    for name in ("M1", "M2", "M3", "M4", "M5", "M6"):
+        assert f"| {name} |" in text
+    for arm in methods.TABLE_ARMS:
+        assert f"| {arm} |" in text
+    assert "nan" not in text.replace("no gap to close", "")
+
+
+def changed(lines: list[dict[str, object]], **fields: object) -> list[dict[str, object]]:
+    return [{**lines[0], **fields}, *lines[1:]]
+
+
+def test_the_report_refuses_lines_that_are_not_those_of_the_protocol(quick_results: Path) -> None:
+    spec = report.quick_spec()
+    table = stress_report.read(quick_results / "tabarena.csv.xz")
+    made_up = stress_report.read(quick_results / "synthetic.csv.xz")
+    report.check(table, spec, "tabarena")
+    report.check(made_up, spec, "synthetic")
+
+    with pytest.raises(report.ReportError, match="scale"):
+        report.check(changed(table, scale="full"), spec, "tabarena")
+    with pytest.raises(report.ReportError, match="add up"):
+        report.check(changed(table, tp=table[0]["tp"] + 1), spec, "tabarena")
+    with pytest.raises(report.ReportError):
+        report.check(table[1:], spec, "tabarena")
+    last = max(entry["fold"] for entry in table)
+    with pytest.raises(report.ReportError, match="folds"):
+        report.check([e for e in table if e["fold"] != last], spec, "tabarena")
+    seed = table[0]["seed"]
+    with pytest.raises(report.ReportError, match="repetitions"):
+        report.check([e for e in table if e["seed"] != seed], spec, "tabarena")
+    with pytest.raises(report.ReportError, match="conditions"):
+        report.check([e for e in made_up if e["condition"] != "flipped=0.3"], spec, "synthetic")
+    with pytest.raises(report.ReportError, match="cases to learn from"):
+        report.check([{**e, "n_train": e["n_train"] + 1} for e in made_up], spec, "synthetic")
+
+
+def test_the_report_refuses_a_run_that_is_not_that_of_the_protocol(quick_results: Path) -> None:
+    import json
+
+    described = json.loads((quick_results / "run.json").read_text(encoding="utf-8"))
+    report.check_run(described, report.quick_spec())
+    with pytest.raises(report.ReportError, match="memory"):
+        report.check_run({**described, "memory": 5}, report.quick_spec())
+    with pytest.raises(report.ReportError, match="table_arms"):
+        report.check_run({**described, "table_arms": ["hcbr"]}, report.quick_spec())
+    full = {**described, "scale": "full", "datasets": list(report.full_spec().rows)}
+    full["seeds"] = {k: list(v) for k, v in run.SEEDS.items()}
+    full["synthetic_seeds"] = {k: list(v) for k, v in run.SYNTHETIC_SEEDS.items()}
+    report.check_run({**full, "uncommitted_changes": False}, report.full_spec())
+    with pytest.raises(report.ReportError, match="uncommitted"):
+        report.check_run({**full, "uncommitted_changes": True}, report.full_spec())
+
+
+def test_a_line_that_differs_from_the_stress_benchmark_is_refused() -> None:
+    line = {
+        "dataset": "d", "condition": "", "set": "noise", "seed": 1, "fold": 0, "arm": "hcbr",
+        "tp": 1, "fp": 0, "fn": 0, "tn": 1, "auc": 0.9, "choice": "", "n_train": 4, "n_test": 2,
+    }  # fmt: skip
+    assert report.check_reproduced([line], [dict(line)], ("hcbr",)) == 1
+    with pytest.raises(report.ReportError, match="are the same"):
+        report.check_reproduced([line], [{**line, "auc": 0.8}], ("hcbr",))
+    with pytest.raises(report.ReportError, match="it wrote 0"):
+        report.check_reproduced([line], [], ("hcbr",))
+
+
+def test_a_gap_is_closed_only_where_there_is_one() -> None:
+    def values(
+        low: float, arm: float, high: float
+    ) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
+        return {
+            ("d", "", name): {
+                "noise": np.full(4, v) + np.arange(4) * 1e-4,
+                "decision": np.full(4, v),
+            }
+            for name, v in (("low", low), ("arm", arm), ("high", high))
+        }
+
+    margin, whole, share = report.closed(
+        values(0.70, 0.78, 0.80), ["d"], "arm", {"d": "low"}, "high"
+    )
+    assert whole == pytest.approx(0.10)
+    assert share == pytest.approx(0.8)
+    assert margin.mean == pytest.approx(0.03)
+    _, whole, share = report.closed(values(0.80, 0.85, 0.75), ["d"], "arm", {"d": "low"}, "high")
+    assert whole < 0
+    assert math.isnan(share)
