@@ -138,17 +138,19 @@ def run(
     if left:
         # Always in processes started for it, one job included: a library takes its number of
         # threads when it is loaded, and the lines must not depend on the number of jobs.
-        with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
-            running = {pool.submit(_task, task): task for task in left}
-            try:
-                for finished in as_completed(running):
-                    task = running[finished]
-                    done[task] = finished.result()
-                    stress_run._keep(checkpoint, task, commit, done[task] or [])
-            except BaseException:
-                # A repetition failed: do not start those that wait, and say so at once.
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+        pool = ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn"))
+        running = {pool.submit(_task, task): task for task in left}
+        try:
+            for finished in as_completed(running):
+                task = running[finished]
+                done[task] = finished.result()
+                stress_run._keep(checkpoint, task, commit, done[task] or [])
+        except BaseException:
+            # A repetition failed: those that wait are not started. Those already handed to a
+            # process finish, and their lines are not kept.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown()
     return [entry for task in work for entry in done[task] or []], read
 
 

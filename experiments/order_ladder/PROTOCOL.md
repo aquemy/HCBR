@@ -402,13 +402,14 @@ review of the results.
 
 ## Cost
 
-The timing pass of the first version, on one process: 1,513 seconds for one split of each of
-the 30 datasets, of which 731 for `cat`, 528 for the counted reads, 109 for `gbt_tuned`, 85 for
-`lr_raw`, 30 for `lr`, 23 for `hcbr_cv` and 8 for `gbt`. The reads cost the most on the widest
-tables: 163 seconds on APSFailure (170 columns), 136 on kddcup09_appetency (212) and 106 on
-Bioresponse (1,776). The solved reads of this version add about 35 seconds a fit on 3,000
-stored rows, measured on a made-up table. The full run is 60 passes. The pass is run again at
-the commit of the full run, with the arms of this version, and kept with its results.
+The timing pass (`ladder_run.py --timing`, no score kept) at commit `0fc8a7c`, on one process:
+2,518 seconds for one split of each of the 30 datasets, of which 1,424 for the reads, 741 for
+`cat`, 111 for `gbt_tuned`, 87 for `lr_raw`, 31 for `lr`, 28 for `gbt_add`, 25 for
+`gbt_tuned_3k` and 23 for `hcbr_cv`. The widest tables cost the most: 433 seconds on
+kddcup09_appetency (212 columns), 326 on APSFailure (170), 264 on Diabetes130US and 221 on
+Bioresponse (1,776). The full run is 60 such passes, about 42 hours of one processor, and the
+made-up problems. The commit of the run differs from `0fc8a7c` only in how a run that fails
+stops, in a comment and in this file; the timing is kept with the results.
 
 ## Amendments
 
@@ -503,8 +504,14 @@ found the following. Nothing had been run with the seeds of the protocol.
    one has 100 trees whatever happens, the other a number chosen on held-out rows. `gbt_tuned_3k`
    was added and L3 is stated on it.
 4. **L3 and B3 held on a gap of any size.** A gap below 0.005 is now none.
-5. **A repetition that failed was reported only once every other had run.** The run now stops
-   at the first failure, and keeps what was done before it.
+5. **A repetition that failed was reported only once every other had run.** A failure is now
+   raised at once and the repetitions that wait are not started; those already handed to a
+   process finish, and what was done before the failure is kept. A fourth review, of this
+   amendment alone, found the first attempt at this did not stop anything, and checked the
+   rest of the amendment by running it.
 6. Smaller points: the MCC of a solved read is said to be of little use; L2 and M5 are said to
    be hard to fail; the description of the largest penalty was corrected.
 
+Not changed, and known: a counted read chooses its setting against two thirds of the stored
+cases and answers with all of them, which matters most for the number of neighbours of `knn`;
+on a rare class the choice rests on few cases of it in each part.

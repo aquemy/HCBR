@@ -39,7 +39,7 @@ from stress_methods import Answer, Labels
 MEMORY = 10_000
 #: Stored cases of a solved read, and of the counted reads set against it: the first of those.
 SMALL = 3_000
-#: Stored cases answered without themselves to choose a setting of a counted read: the first.
+#: Stored cases answered by held-out parts to choose a setting of a counted read: the first.
 SAMPLE = 2_000
 #: Parts the training cases are cut into to find the merit of a column.
 MERIT_FOLDS = 5
