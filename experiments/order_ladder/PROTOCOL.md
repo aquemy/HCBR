@@ -1,10 +1,10 @@
 # Protocol: order ladder
 
 Written and committed before any run with the seeds below. The first version is commit
-`b6a400a`. An independent review of its code, before any run, found that it could not answer
-its question; "Amendments" lists what changed and why. No run with the seeds below was made and
-no new arm was scored on a dataset before this version. After the run, this file changes only
-under "Amendments".
+`b6a400a`. Two independent reviews of the code, each before any run, found that it could not
+answer its question as written; "Amendments" lists what changed and why. No run with the seeds
+below was made and no new arm was scored on a dataset before this version. After the run, this
+file changes only under "Amendments".
 
 ## Question
 
@@ -41,18 +41,19 @@ the order below. `ladder_kernel.order_weights` is the function that holds this c
 
 ### Solved: the ladder of orders
 
-Each stored case `i` has a strength `a_i`, and the score of a case to answer is the sum of
-`a_i K(x, x_i)`, where `K` is `phi(k)` divided so that a case with itself gives 1. With `kv1`
-this is one weight per cell, the model of HCBR with its weights fitted. With `kv2` it is one
-weight per cell and per pair of cells, and so on: the profile is the order of the interactions
-the score can express, whatever `rho` is.
+Each stored case `i` has a strength `a_i`, and the score of a case to answer is `m` plus the
+sum of `a_i K(x, x_i)`, where `K` is `phi(k)` divided by one number, its value at the largest
+`k` a stored case has with itself, and `m` is the mean of the classes written +1 and -1. With
+`kv1` this is one weight per cell, the model of HCBR with its weights fitted. With `kv2` it is
+one weight per cell and per pair of cells, and so on: the profile is the order of the
+interactions the score can express, whatever `rho` is.
 
-The strengths are those of a ridge regression of the classes, written +1 and -1, with no
-intercept. A read chooses its `rho` among 8 values from 0.00001 to 100 (`kv1` has none) and its
-penalty among 8 from 1000 to 0.0001, each fitted on the first two thirds of the stored cases
-and judged by the area under the curve on the last third. The first listed of the best is then
-fitted on all the stored cases. Under the largest penalty every strength is close to the class
-of its case.
+The strengths are those of a ridge regression of the classes, written +1 and -1, around `m`.
+A read chooses its `rho` among 8 values from 0.00001 to 100 (`kv1` has none) and its penalty
+among 8 from 1000 to 0.0001. The stored cases are cut into three parts, the cases of each class
+dealt in turn; each setting is fitted on two parts and judged by the area under the curve on
+the third, and the first listed of the best mean is then fitted on all the stored cases. Under
+the largest penalty every strength is close to the class of its case.
 
 An arm is named `family_profile_ridge`. The stored cases are the first 3,000 training cases.
 
@@ -72,15 +73,15 @@ all. So the counted arms compare a steep profile with a flat one, and `knn`, the
 1 among the stored cases that share the most cells, is their rival.
 
 Each profile chooses its `rho` among 16 values from 0 to 100 (`ladder_kernel.RHOS`), and `knn`
-its number of neighbours among 1, 3, 10, 30, 100, 300, by the area under the curve of the first
-2,000 stored cases, each answered by the other stored cases. The vote of the class of the case
-left out is multiplied by `n / (n - 1)` for the `n` stored cases of that class: without it, a
-flat profile ranks the cases by the class that lost a vote. Of several best settings, the first
-listed, which is the simplest.
+its number of neighbours among 1, 3, 10, 30, 100, 300, 1,000 and 3,000, by the area under the
+curve of the first 2,000 stored cases, each answered by the other stored cases. The stored cases
+of the class of the case left out each count `n / (n - 1)` times, for the `n` of that class:
+without it, a flat profile, or many neighbours, ranks the cases by the class that lost a case.
+Of several best settings, the first listed, which is the simplest.
 
-An arm is named `family_profile`. The stored cases are the first 10,000 training cases. Two
-arms, `s_kvA_3k` and `tw_kvA_3k`, are the same read from the 3,000 stored cases of the solved
-reads, with a setting chosen among those.
+An arm is named `family_profile`. The stored cases are the first 10,000 training cases. Three
+arms, `s_kvA_3k`, `t_kvA_3k` and `tw_kvA_3k`, are the same read from the 3,000 stored cases of
+the solved reads, with a setting chosen among those.
 
 ### Cells
 
@@ -103,10 +104,21 @@ A missing value shares nothing, as in the stress benchmark: it gives no feature 
 Each family is the number of features two sets share, with repeated features for the weights,
 so every profile is a positive semi-definite kernel on sets.
 
-The ladder of orders is read on `s`, where a cell is a column and a set of `d` cells shared is
-`d` columns on which two rows agree. In `t` and `tw` two cells can be two boundaries of the same
-column, so an order there is not a number of columns; the solved reads of `tw` are `kv1` and
-`kvA` only.
+The ladder of orders is read on `t`. A set of `d` cells is in at most `d` columns, and the
+cells of one column already carry every function of that column, so a solved read of order `d`
+on `t` is a sum of terms of at most `d` columns each, and of no more. The second review checked
+it on a grid of made-up rows, and a test does (`test_order_ladder.py`): the share of the fitted
+score that needs more than `d` columns is below 1e-12, with missing cells among the stored rows.
+
+On `s` the same holds, but a pair of columns of 16 intervals is 256 unrelated pairs of cells
+under one weight, too many to learn from 3,000 rows: on made-up tables with a product of two
+columns of numbers planted in the label, the second review found `s_kv2_ridge` no better than
+`s_kv1_ridge` where boosted trees gained 0.04 from the interaction and `t_kv2_ridge` gained
+0.04. On `t` neighbouring intervals share their boundaries, and with them their strength. So
+`s` is kept as a contrast, with `kv1`, `kv2` and `kvA`, and `tw` with `kv1` and `kvA`.
+
+A row to answer whose value falls in an interval that holds no training row shares, on `s`
+too, the cell of the next interval that holds one.
 
 On the made-up problems, whose cases are sets already: `s`, the features shared, and `sw`, each
 feature counted from 1 to 4 times by its merit as a column of two values, present and absent.
@@ -121,19 +133,20 @@ training cases. So:
   than 15,000 rows, one of which is interaction-heavy (customer_satisfaction_in_airline) and 7
   linear-enough. The report names them and gives every table also for the 21 others.
 - A solved read is answered from a sample on 20 datasets.
-- `lr_3k`, `gbt_3k`, `lr_10k` and `gbt_10k` are `lr` and `gbt` fitted on the same first rows
-  and nothing else. They learn their intervals on those rows; a read has its intervals and, for
-  `tw`, the weights of its columns from all the training rows, which favours the read a little.
+- `lr_3k`, `gbt_3k`, `gbt_add_3k`, `lr_10k` and `gbt_10k` are `lr`, `gbt` and `gbt_add` fitted
+  on the same first rows and nothing else. They learn their intervals on those rows; a read has
+  its intervals and, for `tw`, the weights of its columns from all the training rows, which
+  favours the read a little.
 
 ## What is known of the read
 
 Search of 25 December 2026, by a helper whose references were then checked at Crossref for the
 five named here. What each paper contains is as the helper read it, not read again.
 
-- The counted read with `kvA` on one cell a column is, up to a constant, a product kernel that depends
-  on the number of columns two rows disagree on, with one parameter. This is the kernel method
-  of Aitchison and Aitken for binary data ("Multivariate binary discrimination by the kernel
-  method", Biometrika 63, 1976, doi:10.1093/biomet/63.3.413) and the multiplicative rule of the
+- The counted read with `kvA` on one cell a column is, up to a constant, a product kernel that
+  depends on the number of columns two rows disagree on, with one parameter. This is the kernel
+  method of Aitchison and Aitken for binary data ("Multivariate binary discrimination by the
+  kernel method", Biometrika 63, 1976, doi:10.1093/biomet/63.3.413) and the multiplicative rule of the
   context model of Medin and Schaffer ("Context theory of classification learning",
   Psychological Review 85, 1978, doi:10.1037/0033-295X.85.3.207).
 - `2^k` and the sum of `C(k, d)` up to a degree are the Boolean kernels of Khardon, Roth and
@@ -161,23 +174,34 @@ trees on a current suite of datasets, which is what this study adds.
 - Two families of made-up problems at full size with seed 9000, which is not a seed of this
   protocol. One draw each, scores seen, here with the code of this version:
   - exclusive or, table encoding: `s_kv1` 0.500, `s_kv2` 0.514, `s_kv3` 0.528, `s_kvA` 0.851,
-    `s_knn` 0.842; `s_kv1_ridge` 0.500, `s_kv2_ridge` 0.991, `s_kv3_ridge` 0.989, `s_kvA_ridge`
+    `s_knn` 0.842; `s_kv1_ridge` 0.501, `s_kv2_ridge` 0.991, `s_kv3_ridge` 0.989, `s_kvA_ridge`
     0.989; `gbt` 1.000. Set encoding: `s_kv2` 0.699, `s_kvA` 0.722, `s_knn` 0.741,
-    `s_kv2_ridge` 0.980, `s_kvA_ridge` 0.988.
-  - label noise at 30 % of flipped labels: `s_kv1` 0.939, `s_kvA` 0.939, `sw_kvA` 0.923,
-    `s_kv1_ridge` 0.925, `s_kv2_ridge` 0.925, `s_kvA_ridge` 0.925, `hcbr` 0.746, `lr` 0.940.
+    `s_kv2_ridge` 0.985, `s_kvA_ridge` 0.987.
+  - label noise at 30 % of flipped labels: `s_kv1` 0.939, `s_kvA` 0.939, `s_knn` 0.923,
+    `sw_kvA` 0.923, `s_kv1_ridge` 0.940, `s_kv2_ridge` 0.940, `s_kvA_ridge` 0.940, `hcbr` 0.746,
+    `lr` 0.940.
 
   Predictions M1 to M6 were written after these draws, and their thresholds come from them.
-- The checks of the independent review, on made-up data at a seed of its own, as it reported
-  them: on a table whose label adds up three columns with no interaction, `tw_kv1` 0.712 and
-  `tw_kvA` 0.829; on an exclusive or, the figures quoted under "Counted" above.
-- Three defects found on these draws and fixed before any dataset was scored:
+- The checks of the two independent reviews, on made-up data at seeds of their own, as they
+  reported them. First review: on a table whose label adds up three columns with no
+  interaction, `tw_kv1` 0.712 and `tw_kvA` 0.829; on an exclusive or, the figures quoted under
+  "Counted" above. Second review: the tables with a planted product quoted under "Cells"; on a
+  purely additive rule with 4 % of class 1, a solved read without the mean `m` scored 0.905 at
+  order 1 and 0.965 at every order, and 0.986 at each order with it.
+- A check of this version on made-up tables of 20 columns of numbers and 3,000 rows, seed
+  424242, one draw each. With three planted products: `t_kv1_ridge` 0.680, `t_kv2_ridge` 0.838,
+  `t_kvA_ridge` 0.841, `s_kv2_ridge` 0.647, `t_kvA` 0.794. With none: every `t_..._ridge` at
+  0.767, and at 0.780 with 8 % of class 1.
+- Defects found on these draws and fixed before any dataset was scored:
   - The merit of a column was first computed by leaving one case out, which scores every column
     of few values as useless. It is computed across five parts of the training cases.
   - The penalties of the solved read first stopped at 1. With 30 % of flipped labels it then
-    scored 0.847 on the draw above, and 0.925 once penalties up to 1000 were listed.
+    scored 0.847 on the draw above, against 0.940 now.
   - The weights of the columns were first relative to the largest merit, whatever it was, so
     that noise alone could give a column four times the weight of another.
+  - The share of class 1 among neighbours, scaled back for the case left out, differed in its
+    last digits between two cases with the same neighbours, and the largest number of neighbours
+    was then chosen on that. The share is rounded.
 
 ## Datasets and made-up problems
 
@@ -186,7 +210,7 @@ The 30 binary datasets of TabArena, as the stress benchmark lists and checks the
 training rows of a fold in an order drawn for that fold.
 
 Two groups, cut on the results of the stress benchmark by the area under the curve of `gbt`
-minus that of the better of `lr` and `lr_raw`:
+minus that of the better of `lr` and `lr_raw`, on the mean of its 20 repetitions:
 
 - **Interaction-heavy** (7), at least 0.02: churn, customer_satisfaction_in_airline,
   hazelnut-spread-contaminant-detection, in_vehicle_coupon_recommendation, jm1,
@@ -202,7 +226,8 @@ Five datasets are in neither group.
 The name of the first group is a guess: trees can beat a linear model by cutting a column finer
 than 16 intervals, with no interaction. `gbt_add`, boosted trees of one split each, adds up one
 function per column at the resolution of the trees; `gbt_tuned` minus `gbt_add` is what
-interactions add to the trees, and the report gives it for each group and each dataset.
+interactions add to the trees, and the report gives it for each group and each dataset, and
+`gbt_3k` minus `gbt_add_3k` on the 3,000 stored rows of the ladder.
 
 Made-up problems, from `stress_synthetic.py` at its full sizes (2,000 cases to learn from,
 10,000 to answer, 200 features): `xor` in its two encodings, `label_noise` at its five shares
@@ -210,19 +235,20 @@ of flipped labels, and `cut`.
 
 ## Arms
 
-On the datasets, 36 arms:
+On the datasets, 41 arms:
 
 | arm | what it is |
 | --- | --- |
 | `hcbr`, `hcbr_cv`, `nb`, `lr`, `lr_raw`, `gbt` | the arms of the stress benchmark, answered by its code |
 | `lr_3k`, `gbt_3k`, `lr_10k`, `gbt_10k` | `lr` and `gbt` fitted on the first 3,000 and 10,000 training rows |
-| `gbt_add` | LightGBM with trees of one split, their number chosen on held-out rows |
+| `gbt_add`, `gbt_add_3k` | LightGBM with trees of one split, their number chosen on held-out rows; on all the training rows and on the first 3,000 |
 | `gbt_tuned` | LightGBM with a setting and a number of trees chosen on held-out rows |
 | `cat` | CatBoost as it comes |
 | `s_`, `t_`, `tw_` with `kv1`, `kv2`, `kv3`, `kvA`, `knn` | the 15 counted reads |
-| `s_kvA_3k`, `tw_kvA_3k` | two counted reads from the 3,000 stored cases of the solved reads |
-| `s_kv1_ridge`, `s_kv2_ridge`, `s_kv3_ridge`, `s_kvA_ridge` | the ladder of the solved reads |
-| `tw_kv1_ridge`, `tw_kvA_ridge` | the solved reads on the weighted thermometer cells |
+| `s_kvA_3k`, `t_kvA_3k`, `tw_kvA_3k` | three counted reads from the 3,000 stored cases of the solved reads |
+| `t_kv1_ridge`, `t_kv2_ridge`, `t_kv3_ridge`, `t_kvA_ridge` | the ladder of the solved reads |
+| `s_kv1_ridge`, `s_kv2_ridge`, `s_kvA_ridge` | the solved reads on one cell a column |
+| `tw_kv1_ridge`, `tw_kvA_ridge` | the solved reads on the weighted cells |
 
 `gbt_tuned`: a fifth of the training rows is held out. Ten settings, the default first and nine
 drawn (learning rate from 0.02 to 0.2, leaves from 4 to 128, rows in a leaf from 2 to 64, share
@@ -238,8 +264,8 @@ datasets, so it can fall below the default there.
 
 On the made-up problems, 21 arms: `hcbr`, `hcbr_0`, `nb`, `lr`, `gbt` of the stress benchmark,
 the 10 counted reads `s_` and `sw_`, and the solved reads `s_kv1_ridge`, `s_kv2_ridge`,
-`s_kv3_ridge`, `s_kvA_ridge`, `sw_kv1_ridge`, `sw_kvA_ridge`. They have 2,000 cases to learn
-from, so every read stores them all.
+`s_kv3_ridge`, `s_kvA_ridge`, `sw_kv1_ridge`, `sw_kvA_ridge`. A cell there is a feature, so the
+ladder is that of `s`. They have 2,000 cases to learn from, so every read stores them all.
 
 A line of an arm of the stress benchmark, at a seed it also ran, must be the line it wrote. The
 report refuses the results otherwise.
@@ -247,14 +273,15 @@ report refuses the results otherwise.
 ## Left out, and why
 
 - **Size corrections.** The plan listed three ways to correct the overlap for the size of a
-  case. In a vote that divides `V1` by `V0`, the size of the case to answer cancels, the solved
-  read divides by the sizes already, and on a table every case has the same number of cells up
-  to its missing values. They are left to the study of sets of unequal sizes.
+  case. In a vote that divides `V1` by `V0`, the size of the case to answer cancels, and on a
+  table every case has the same number of cells up to its missing values. The solved read
+  divides by one number and not by the sizes, which would mix the orders where cells are
+  missing. They are left to the study of sets of unequal sizes.
 - **A weight per order learned freely.** One `rho` is the default; free weights are an ablation
   for a later study, once this one says whether the order matters at all.
 - **Logistic regression with pairs of cells.** It belongs with the study of explicit
   conjunction cells, where pairs are the cells. `s_kv2_ridge` is its counterpart here, with a
-  squared loss and one weight for all pairs.
+  squared loss and one penalty for all pairs.
 - **A random forest, an explainable boosting machine, neural networks.** The forest was below
   the boosted trees in the stress benchmark. The others are not installed in this environment.
 - **A cell for a missing value.** The reads, `hcbr`, `nb` and `lr` all see a missing value as
@@ -278,8 +305,9 @@ report refuses the results otherwise.
 - "At least `d` above, by 3 standard errors": the difference is at least `d` and at least 3 of
   its standard errors above zero. "At most `d` below": the difference is at least `-d`.
 - "Closes at least half of the gap from a low bar to a high one": the arm is at least at the
-  middle of the two, on the mean of the group. If the high bar is not above the low one there
-  is no gap and the prediction does not hold.
+  middle of the two, on the mean of the group. "Gains over its first order at least half of
+  what the trees gain": the same with each side counted from its own base. If there is no gap,
+  or no gain of the trees, the prediction does not hold.
 - The area under the curve is the metric. The MCC of a counted read is given with the cut at
   `V1 = V0`, which answers the more frequent class on unbalanced data, and that of a solved read
   with the cut at 0; no prediction is about it.
@@ -292,10 +320,10 @@ The ladder, on the 3,000 stored cases:
 
 | | prediction |
 | --- | --- |
-| L1 | Interaction-heavy: `s_kv2_ridge` is at least 0.01 above `s_kv1_ridge`, by 3 standard errors. |
-| L2 | Linear-enough: `s_kv2_ridge` is at most 0.005 below `s_kv1_ridge`. |
-| L3 | Interaction-heavy: `s_kvA_ridge` closes at least half of the gap from `s_kv1_ridge` to `gbt_3k`. |
-| L4 | All: `tw_kvA_ridge` is at least 0.005 above `s_kvA_ridge`. |
+| L1 | Interaction-heavy: `t_kv2_ridge` is at least 0.01 above `t_kv1_ridge`, by 3 standard errors. |
+| L2 | Linear-enough: `t_kv2_ridge` is at most 0.005 below `t_kv1_ridge`. |
+| L3 | Interaction-heavy: `t_kvA_ridge` gains over `t_kv1_ridge` at least half of what `gbt_3k` gains over `gbt_add_3k`. |
+| L4 | All: `t_kvA_ridge` is at least 0.005 above `s_kvA_ridge`. |
 | L5 | All: `tw_kvA_ridge` is at least 0.005 above `tw_kvA_3k`, by 3 standard errors. |
 
 The counted reads, on the 10,000 stored cases:
@@ -315,13 +343,16 @@ Against the bars:
 | B4 | All: `tw_kvA` is at most 0.01 below `gbt`. |
 | B5 | All: `tw_kvA_ridge` is at most 0.01 below `gbt_3k`. |
 
-L1 to L3 are the question of order. L1 is the one that can fail in the most informative way:
-if pairs of columns add nothing where trees beat a linear model, the gap is not one of
-interaction between whole columns at 16 intervals. L5 compares two reads that differ in three
-ways at once (strengths solved, kernel divided by the sizes, a sum and not a ratio of votes); it
-says whether solving helps, not which of the three does. C1 is about a steep profile against a
+L1 to L3 are the question of order. L1 can fail in two ways the report tells apart: if
+`gbt_3k` gains nothing over `gbt_add_3k` either, 3,000 rows of these datasets hold no
+interaction the trees can use, and the group is misnamed at that size; if the trees gain and
+the read does not, the read misses what they find. L3 sets the two gains side by side. L5
+compares two reads that differ in two ways at once (strengths solved, and a sum around the
+mean of the classes where the vote takes a ratio); it says whether solving helps, not which of
+the two does. C1 is about a steep profile against a
 flat one, not about an order. B2, B4 and B5 are the most likely to fail: a read smooths where a
-regression extrapolates, and the trees read missing values, and in B4 every training row.
+regression extrapolates, and the trees read missing values, and in B4 every training row. C2
+gives `knn` more neighbours than the first version did, up to every stored case of the ladder.
 
 On the made-up problems, for the mean over the decision repetitions:
 
@@ -341,8 +372,9 @@ M3 say that a vote does not get there by its profile.
 
 - The mean of every arm on all the datasets, on each group and on the 21 datasets whose
   training rows are all stored by a counted read, and its MCC.
-- The ladder of the solved reads: each order minus the first, the cells, solving against
-  counting, and the reads against `lr_3k` and `gbt_3k`, in each group.
+- The ladder of the solved reads: each order minus the first on `t`, `s` and `tw`, the trees'
+  own gain from interactions on the same rows, the cells, solving against counting, and the
+  reads against `lr_3k`, `gbt_add_3k` and `gbt_3k`, in each group.
 - The counted reads: each profile minus `kv1` on the same cells, in each family and each group.
 - `tw_kvA` minus each bar, in each group, and what interactions and tuning add to the trees.
 - Dataset by dataset: the bars, the ladder, and the median `rho` and penalty chosen.
@@ -365,8 +397,9 @@ The timing pass of the first version, on one process: 1,513 seconds for one spli
 the 30 datasets, of which 731 for `cat`, 528 for the counted reads, 109 for `gbt_tuned`, 85 for
 `lr_raw`, 30 for `lr`, 23 for `hcbr_cv` and 8 for `gbt`. The reads cost the most on the widest
 tables: 163 seconds on APSFailure (170 columns), 136 on kddcup09_appetency (212) and 106 on
-Bioresponse (1,776). The full run is 60 such passes. The pass is run again at the commit of the
-full run, with the arms of this version, and kept with its results.
+Bioresponse (1,776). The solved reads of this version add about 35 seconds a fit on 3,000
+stored rows, measured on a made-up table. The full run is 60 passes. The pass is run again at
+the commit of the full run, with the arms of this version, and kept with its results.
 
 ## Amendments
 
@@ -379,7 +412,8 @@ and this version answers each. Nothing had been run with the seeds of the protoc
 1. **The ladder of the first version measured how steep a profile is, not an order of
    interaction.** The first version ran the ladder `kv1` to `kvA` on the vote and solved the
    strengths for `tw_kvA` alone, on 10 datasets. The ladder is now on the solved read, on the
-   cells `s`, on every dataset from 3,000 stored cases. Predictions T1 to T9 became L1 to L5, C1,
+   cells `s` (amendment 2 moves it to `t`), on every dataset from 3,000 stored cases.
+   Predictions T1 to T9 became L1 to L5, C1,
    C2 and B1 to B5, and M1 to M6 were rewritten: M1, the gate, is now about the solved reads.
    `gbt_add` was added to check the name of the interaction-heavy group.
 2. **The choice of `rho` by leaving a case out was biased against flat profiles.** The class of
@@ -408,3 +442,36 @@ and this version answers each. Nothing had been run with the seeds of the protoc
 
 Not changed, and known: `gbt_tuned` stops on the loss and chooses on the area under the curve;
 the solved read lands on its smallest penalty on the exclusive or, which has no noise.
+
+### 2. After the second independent review of the code, before any run (25 December 2026)
+
+The second review, of the version of amendment 1 (commit `1528323`), found the model classes,
+the cells, the additive trees and the report correct, and the following. Nothing had been run
+with the seeds of the protocol.
+
+1. **The ladder on `s` could not see an interaction between two columns of numbers**, and the
+   reason given for not reading it on `t` was wrong. The ladder is now `t_kv1_ridge` to
+   `t_kvA_ridge`, and L1 to L4 are stated on it. "Cells" gives the argument and the check.
+2. **Without the mean of the classes, a higher order gained on a purely additive rule** where
+   the classes are unbalanced, by fitting the constant. The strengths are solved around the
+   mean.
+3. **The high bar of L3 was not a gap of interaction at 3,000 rows.** `gbt_add_3k` was added and
+   L3 compares the gain of the read over its first order with that of the trees over it.
+4. **`knn` was not a fair rival**: left out, many neighbours ranked the cases by class, and 300
+   neighbours were too few for 10,000 stored cases. Its neighbours are scaled back as the votes
+   are, and 1,000 and 3,000 are listed.
+5. **The third of the stored cases a solved read chose on was small and held few cases of a
+   rare class.** The choice is on three parts with each class dealt in turn.
+6. **Dividing the kernel by the sizes of the two cases mixed the orders where cells are
+   missing.** The kernel is divided by one number.
+7. **The report checked fewer fields of the record of the run than amendment 1 said.** It checks
+   the lists of settings, the folds and the list of datasets, and refuses a record without them.
+8. **A run with one job fitted in the process that had loaded the libraries**, whose number of
+   threads could differ from that of the stress benchmark. Every repetition runs in a process
+   started for it.
+9. Smaller points: the scores of a solved read are rounded to 12 significant digits, so that a
+   case is scored the same in any batch; the groups of datasets are said to be cut on 20
+   repetitions; the two columns `rho` of the report are named.
+
+Not changed, and known: a row to answer in an interval with no training row shares the next
+cell on `s`; the nine drawn settings of `gbt_tuned` are the same for every dataset at a seed.

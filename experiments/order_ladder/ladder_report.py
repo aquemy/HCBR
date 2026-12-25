@@ -9,6 +9,7 @@ Reads ``results/``, checks that the lines are the run the protocol describes, an
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import statistics
 import sys
@@ -190,7 +191,6 @@ def check(lines: list[dict[str, Any]], spec: Spec, part: str) -> None:
 
 def check_run(described: dict[str, Any], spec: Spec) -> None:
     """Check that the record of the run is that of the run the protocol describes."""
-    quick = spec.scale == "quick"
     expected = {
         "scale": spec.scale,
         "table_arms": list(ladder_methods.TABLE_ARMS),
@@ -199,15 +199,28 @@ def check_run(described: dict[str, Any], spec: Spec) -> None:
         "datasets": list(spec.rows),
         "seeds": {k: list(v) for k, v in spec.seeds.items()},
         "synthetic_seeds": {k: list(v) for k, v in spec.synthetic_seeds.items()},
+        "n_splits": stress_run.N_SPLITS,
         "memory": ladder_methods.MEMORY,
         "small": ladder_methods.SMALL,
         "sample": ladder_methods.SAMPLE,
+        "settings_of_the_tuned_trees": ladder_methods.CONFIGS,
+        "rhos": list(ladder_kernel.RHOS),
+        "neighbours": list(ladder_kernel.NEIGHBOURS),
+        "rhos_of_the_solved_reads": list(ladder_methods.RIDGE_RHOS),
+        "penalties": list(ladder_methods.PENALTIES),
     }
+    if spec.scale == "full":
+        expected["uncommitted_changes"] = False
+        expected["datasets_list_sha256"] = hashlib.sha256(
+            stress_data.MANIFEST.read_bytes()
+        ).hexdigest()
     for field, value in expected.items():
-        if described.get(field) != value:
-            raise ReportError(f"run.json: {field} is {described.get(field)!r}, not {value!r}")
-    if not quick and described["uncommitted_changes"]:
-        raise ReportError("run.json: the run was made from a tree with uncommitted changes")
+        if field not in described or described[field] != value:
+            found = described.get(field, "missing")
+            raise ReportError(f"run.json: {field} is {found!r}, not {value!r}")
+    for field in ("commit", "seconds", "jobs"):
+        if field not in described:
+            raise ReportError(f"run.json: no {field}")
 
 
 def reproduced(lines: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[int, int]:
@@ -275,20 +288,28 @@ def _above(d: Difference, least: float) -> bool:
 
 
 def closed(
-    scores: Values, names: Sequence[str], arm: str, low: Mapping[str, str], high: str
+    scores: Values,
+    names: Sequence[str],
+    arm: str,
+    low: Mapping[str, str],
+    high: str,
+    base: Mapping[str, str] | None = None,
 ) -> tuple[Difference, float, float]:
-    """Say how much of the gap from a low bar to a high one an arm closes, on ``names``.
+    """Set what an arm gains over a low bar against what a high bar gains over its base.
 
-    ``low``: the low bar of each dataset. Returns the margin by which the arm is above the
-    middle of the gap, the gap, and the share of it the arm closes.
+    ``low``: the low bar of each dataset of ``names``; ``base``: that of the high bar, the same
+    if not given, in which case the gap is the one from the low bar to the high one. Returns
+    the margin by which the arm gains more than half of the gap, the gap, and the share of it
+    the arm gains; no share when there is no gap.
     """
+    base = low if base is None else base
     sets = ("noise", "decision")
     risen = {
         s: np.mean([scores[n, "", arm][s] - scores[n, "", low[n]][s] for n in names], axis=0)
         for s in sets
     }
     gap_ = {
-        s: np.mean([scores[n, "", high][s] - scores[n, "", low[n]][s] for n in names], axis=0)
+        s: np.mean([scores[n, "", high][s] - scores[n, "", base[n]][s] for n in names], axis=0)
         for s in sets
     }
     margin = stress_report.difference(*(risen[s] - 0.5 * gap_[s] for s in sets))
@@ -305,11 +326,17 @@ def _closed(margin: Difference, whole: float, share: float) -> str:
 def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
     """Return the predictions of the protocol on the datasets, each with what was found."""
     everything = list(spec.rows)
-    pairs = gap(scores, spec.heavy, "s_kv2_ridge", "s_kv1_ridge")
-    no_loss = gap(scores, spec.enough, "s_kv2_ridge", "s_kv1_ridge")
-    first = dict.fromkeys(spec.heavy, "s_kv1_ridge")
-    ladder, ladder_gap, ladder_share = closed(scores, spec.heavy, "s_kvA_ridge", first, "gbt_3k")
-    cells = gap(scores, everything, SOLVED, "s_kvA_ridge")
+    pairs = gap(scores, spec.heavy, "t_kv2_ridge", "t_kv1_ridge")
+    no_loss = gap(scores, spec.enough, "t_kv2_ridge", "t_kv1_ridge")
+    ladder, ladder_gap, ladder_share = closed(
+        scores,
+        spec.heavy,
+        "t_kvA_ridge",
+        dict.fromkeys(spec.heavy, "t_kv1_ridge"),
+        "gbt_3k",
+        dict.fromkeys(spec.heavy, "gbt_add_3k"),
+    )
+    cells = gap(scores, everything, "t_kvA_ridge", "s_kvA_ridge")
     solving = gap(scores, everything, SOLVED, "tw_kvA_3k")
     steep = gap(scores, everything, COUNTED, "tw_kv1")
     neighbours = gap(scores, everything, COUNTED, "tw_knn")
@@ -321,27 +348,27 @@ def table_predictions(scores: Values, spec: Spec) -> list[Prediction]:
     return [
         Prediction(
             "L1",
-            "interaction-heavy: s_kv2_ridge is at least 0.01 above s_kv1_ridge, by 3 standard "
+            "interaction-heavy: t_kv2_ridge is at least 0.01 above t_kv1_ridge, by 3 standard "
             "errors",
             _above(pairs, 0.01),
             _shown(pairs),
         ),
         Prediction(
             "L2",
-            "linear-enough: s_kv2_ridge is at most 0.005 below s_kv1_ridge",
+            "linear-enough: t_kv2_ridge is at most 0.005 below t_kv1_ridge",
             no_loss.mean >= -0.005,
             _shown(no_loss),
         ),
         Prediction(
             "L3",
-            "interaction-heavy: s_kvA_ridge closes at least half of the gap from s_kv1_ridge to "
-            "gbt_3k",
+            "interaction-heavy: t_kvA_ridge gains over t_kv1_ridge at least half of what gbt_3k "
+            "gains over gbt_add_3k",
             ladder_gap > 0 and ladder.mean >= 0,
             _closed(ladder, ladder_gap, ladder_share),
         ),
         Prediction(
             "L4",
-            f"all: {SOLVED} is at least 0.005 above s_kvA_ridge",
+            "all: t_kvA_ridge is at least 0.005 above s_kvA_ridge",
             cells.mean >= 0.005,
             _shown(cells),
         ),
@@ -540,15 +567,21 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         auc,
         groups,
         [
+            ("t_kv2_ridge", "t_kv1_ridge"),
+            ("t_kv3_ridge", "t_kv1_ridge"),
+            ("t_kvA_ridge", "t_kv1_ridge"),
+            ("t_kvA_ridge", "t_kv2_ridge"),
             ("s_kv2_ridge", "s_kv1_ridge"),
-            ("s_kv3_ridge", "s_kv1_ridge"),
             ("s_kvA_ridge", "s_kv1_ridge"),
-            ("s_kvA_ridge", "s_kv2_ridge"),
             ("tw_kvA_ridge", "tw_kv1_ridge"),
-            ("tw_kv1_ridge", "s_kv1_ridge"),
-            ("tw_kvA_ridge", "s_kvA_ridge"),
-            ("s_kv1_ridge", "lr_3k"),
+            ("gbt_3k", "gbt_add_3k"),
+            ("t_kv1_ridge", "s_kv1_ridge"),
+            ("t_kvA_ridge", "s_kvA_ridge"),
+            ("tw_kvA_ridge", "t_kvA_ridge"),
+            ("t_kv1_ridge", "lr_3k"),
+            ("t_kv1_ridge", "gbt_add_3k"),
             ("s_kvA_ridge", "s_kvA_3k"),
+            ("t_kvA_ridge", "t_kvA_3k"),
             ("tw_kvA_ridge", "tw_kvA_3k"),
             ("tw_kvA_ridge", "lr_3k"),
             ("tw_kvA_ridge", "gbt_3k"),
@@ -598,18 +631,19 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         "### Dataset by dataset",
         "",
         "Area under the curve, mean over the decision repetitions. `group`: H interaction-heavy, "
-        "L linear-enough. `stored`: whether a counted read stores every training row. `rho`: "
-        f"the median of what `{COUNTED}` and `{SOLVED}` chose on the folds; `penalty`: that of "
-        f"`{SOLVED}`.",
+        "L linear-enough. `stored`: whether a counted read stores every training row. The "
+        f"last three columns: the median of the `rho` that `{COUNTED}` and `{SOLVED}` chose on "
+        f"the folds, and of the penalty of `{SOLVED}`.",
         "",
     ]
     arms = (
         "hcbr",
         "lr",
-        "s_kv1_ridge",
-        "s_kv2_ridge",
-        "s_kvA_ridge",
+        "t_kv1_ridge",
+        "t_kv2_ridge",
+        "t_kvA_ridge",
         SOLVED,
+        "gbt_add_3k",
         "gbt_3k",
         "tw_kv1",
         COUNTED,
@@ -619,7 +653,7 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         "cat",
     )
     out += _table(
-        ["dataset", "group", "stored", *arms, "rho", "rho", "penalty"],
+        ["dataset", "group", "stored", *arms, "rho, counted", "rho, solved", "penalty"],
         [
             [
                 name,

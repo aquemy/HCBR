@@ -49,6 +49,8 @@ FULL_MERIT = 0.1
 #: the strongest penalty every strength is close to the class of its case, as in a counted read.
 RIDGE_RHOS = lk.RHOS[1::2]
 PENALTIES = (1000.0, 100.0, 10.0, 1.0, 0.1, 0.01, 0.001, 0.0001)
+#: Parts the stored cases are cut into to choose them, each held out in turn.
+CHOICE_FOLDS = 3
 #: Settings the tuned boosted trees choose among; the first is the default.
 CONFIGS = 10
 #: Trees a setting of the boosted trees may grow before it is stopped.
@@ -67,21 +69,21 @@ ROW_BARS = {
     "lr_10k": ("lr", MEMORY),
     "gbt_10k": ("gbt", MEMORY),
 }
-NEW_BARS = ("gbt_add", "gbt_tuned", "cat")
+#: ``gbt_add_3k`` is ``gbt_add`` fitted on the first ``SMALL`` training rows.
+NEW_BARS = ("gbt_add_3k", "gbt_add", "gbt_tuned", "cat")
 TABLE_VOTES = tuple(f"{family}_{profile}" for family in lk.FAMILIES for profile in lk.PROFILES)
 SET_VOTES = tuple(f"{family}_{profile}" for family in lk.SET_FAMILIES for profile in lk.PROFILES)
 #: The counted reads also answered from the ``SMALL`` stored cases of the solved reads.
-SMALL_VOTES = (("s", "kvA"), ("tw", "kvA"))
-#: The solved reads: (family, profile).
+SMALL_VOTES = (("s", "kvA"), ("t", "kvA"), ("tw", "kvA"))
+#: The solved reads: (family, profile). The ladder of orders is that of ``t``.
+LADDER = ("kv1", "kv2", "kv3", "kvA")
 TABLE_RIDGES = (
-    ("s", "kv1"),
-    ("s", "kv2"),
-    ("s", "kv3"),
-    ("s", "kvA"),
+    *(("s", profile) for profile in ("kv1", "kv2", "kvA")),
+    *(("t", profile) for profile in LADDER),
     ("tw", "kv1"),
     ("tw", "kvA"),
 )
-SET_RIDGES = (("s", "kv1"), ("s", "kv2"), ("s", "kv3"), ("s", "kvA"), ("sw", "kv1"), ("sw", "kvA"))
+SET_RIDGES = (*(("s", profile) for profile in LADDER), ("sw", "kv1"), ("sw", "kvA"))
 
 
 def small_vote(family: str, profile: str) -> str:
@@ -225,19 +227,13 @@ class Cases:
 
     ``classes``: the classes of the stored cases. ``stored_levels(rows)``: the levels of every
     stored case for the stored cases ``rows``, by family; ``answer_levels(rows)``: the same for
-    the cases to answer. ``own`` and ``answer_own``: the level of each case with itself.
+    the cases to answer, of which there are ``n_answers``.
     """
 
     classes: Labels
     stored_levels: LevelsOf
     answer_levels: LevelsOf
-    own: dict[str, lk.Levels]
-    answer_own: dict[str, lk.Levels]
-
-    @property
-    def n_answers(self) -> int:
-        """Return the number of cases to answer."""
-        return len(next(iter(self.answer_own.values())))
+    n_answers: int
 
 
 def _best(areas: Sequence[float], everything: list[lk.Setting], profile: str) -> lk.Setting:
@@ -247,11 +243,18 @@ def _best(areas: Sequence[float], everything: list[lk.Setting], profile: str) ->
 
 @dataclass(frozen=True)
 class Solved:
-    """A solved read: its setting, its penalty, and the strength of each stored case."""
+    """A solved read: its setting, its penalty, and the strength of each stored case.
+
+    ``profile``: ``log phi`` up to ``top``, the largest level a stored case has with itself.
+    ``offset``: the mean of the classes, written +1 and -1, which the strengths are solved
+    around.
+    """
 
     setting: lk.Setting
     penalty: float
     profile: lk.Floats
+    top: int
+    offset: float
     strength: lk.Floats
 
     @property
@@ -259,49 +262,65 @@ class Solved:
         """Return the setting and the penalty as they are recorded."""
         return ",".join(part for part in (self.setting.choice, f"penalty={self.penalty!r}") if part)
 
+    def scores(self, level: lk.Levels) -> lk.Floats:
+        """Score cases by their levels for the stored cases; class 1 above 0."""
+        return lk.significant(
+            self.offset + lk.kernel(level, self.profile, self.top) @ self.strength
+        )
 
-def _strengths(gram: lk.Floats, target: lk.Floats, penalty: float) -> lk.Floats:
+
+def _strengths(gram: lk.Floats, classes: Labels, penalty: float) -> tuple[float, lk.Floats]:
+    """Solve a ridge regression of the classes around their mean: the mean, and the strengths."""
+    target = 2.0 * classes.astype(np.float64) - 1.0
+    offset = float(target.mean())
     factor = scipy.linalg.cho_factor(
         gram + penalty * np.eye(len(target)), lower=True, check_finite=False
     )
-    solved: lk.Floats = scipy.linalg.cho_solve(factor, target, check_finite=False)
-    return solved
+    solved: lk.Floats = scipy.linalg.cho_solve(factor, target - offset, check_finite=False)
+    return offset, solved
 
 
-def solve(
-    level: lk.Levels, own: lk.Levels, classes: Labels, profile: str, top: int | None = None
-) -> Solved:
+def choice_folds(classes: Labels) -> npt.NDArray[np.int64]:
+    """Cut the stored cases into ``CHOICE_FOLDS`` parts: the cases of a class dealt in turn."""
+    part = np.empty(len(classes), dtype=np.int64)
+    for of_class in (0, 1):
+        cases = np.flatnonzero(classes == of_class)
+        part[cases] = np.arange(len(cases)) % CHOICE_FOLDS
+    return part
+
+
+def solve(level: lk.Levels, classes: Labels, profile: str) -> Solved:
     """Solve the strengths of stored cases for one profile, with ``rho`` and a penalty chosen.
 
-    The strengths are those of a ridge regression of the classes, written +1 and -1, on the
-    kernel of the profile, scaled so that a case with itself gives 1. Each ``rho`` and penalty
-    is fitted on the first two thirds of the stored cases and judged by the area under the
-    curve of the last third; the first listed of the best is then fitted on them all.
-
-    ``top``: the largest level a case to answer has with itself, when it is above those of the
-    stored cases; the profile kept goes up to it.
+    ``level``: the levels of the stored cases for one another. The strengths are those of a
+    ridge regression of the classes, written +1 and -1, around their mean, on the kernel of the
+    profile. Each ``rho`` and penalty is judged by the area under the curve of each part of
+    ``choice_folds``, answered by a fit on the other parts; the first listed of the best mean
+    is then fitted on all the stored cases.
     """
-    n = len(classes)
-    target = 2.0 * classes.astype(np.float64) - 1.0
-    fit = (2 * n) // 3
-    top = max(int(own.max(initial=0)), top or 0)
+    top = int(level.diagonal().max(initial=0))
+    part = choice_folds(classes)
     if profile == "kv1":
         candidates = [lk.Setting("kv1", "", 0.0)]
     else:
         candidates = [lk.Setting(profile, f"rho={rho!r}", rho) for rho in RIDGE_RHOS]
     best: tuple[float, lk.Setting, float] = (-1.0, candidates[0], PENALTIES[0])
     for setting in candidates:
-        log_phi = lk.log_profile(lk.ORDERS[profile], setting.value, top)
-        gram = lk.kernel(level, own, own, log_phi)
-        for penalty in PENALTIES:
-            strength = _strengths(gram[:fit, :fit], target[:fit], penalty)
-            area = _area(classes[fit:], gram[fit:, :fit] @ strength)
-            if area > best[0]:
-                best = (area, setting, penalty)
+        gram = lk.kernel(level, lk.log_profile(lk.ORDERS[profile], setting.value, top), top)
+        areas = np.zeros(len(PENALTIES))
+        for fold in range(CHOICE_FOLDS):
+            fit, held = np.flatnonzero(part != fold), np.flatnonzero(part == fold)
+            among, across = gram[np.ix_(fit, fit)], gram[np.ix_(held, fit)]
+            for at, penalty in enumerate(PENALTIES):
+                _, strength = _strengths(among, classes[fit], penalty)
+                areas[at] += _area(classes[held], across @ strength) / CHOICE_FOLDS
+        at = int(np.argmax(areas))
+        if areas[at] > best[0]:
+            best = (float(areas[at]), setting, PENALTIES[at])
     _, setting, penalty = best
     log_phi = lk.log_profile(lk.ORDERS[profile], setting.value, top)
-    gram = lk.kernel(level, own, own, log_phi)
-    return Solved(setting, penalty, log_phi, _strengths(gram, target, penalty))
+    offset, strength = _strengths(lk.kernel(level, log_phi, top), classes, penalty)
+    return Solved(setting, penalty, log_phi, top, offset, strength)
 
 
 def read_arms(
@@ -354,13 +373,7 @@ def read_arms(
             for family in ridge_families:
                 between[family][rows] = levels[family][:, :small]
         for family, profile in ridges:
-            solved[family, profile] = solve(
-                between[family],
-                cases.own[family][:small],
-                classes[:small],
-                profile,
-                int(cases.answer_own[family].max(initial=0)),
-            )
+            solved[family, profile] = solve(between[family], classes[:small], profile)
 
     answering = {family: lk.Profiles(counted[family]) for family in families}
     answering_small = {which: lk.Profiles([setting]) for which, setting in counted_small.items()}
@@ -376,14 +389,7 @@ def read_arms(
                 levels[which[0]][:, :small], classes[:small], answering_small[which]
             )[:, 0]
         for which, read in solved.items():
-            family = which[0]
-            gram = lk.kernel(
-                levels[family][:, :small],
-                cases.answer_own[family][rows],
-                cases.own[family][:small],
-                read.profile,
-            )
-            score_solved[which][rows] = gram @ read.strength
+            score_solved[which][rows] = read.scores(levels[which[0]][:, :small])
 
     answers = {}
     for family in families:
@@ -418,18 +424,11 @@ def table_reads(
     weights = merit_weights(codes, labels)
     table = lk.Table(place(codes, answer, column_steps(encoder)), weights)
     stored = codes[:MEMORY]
-    worth = lk.TOP * weights
-
-    def own(of: npt.NDArray[np.int32]) -> dict[str, lk.Levels]:
-        has = of >= 0
-        return {"s": has.sum(axis=1), "t": lk.TOP * has.sum(axis=1), "tw": has @ worth}
-
     cases = Cases(
         labels[:MEMORY],
         lambda rows: lk.table_levels(stored[rows], stored, table),
         lambda rows: lk.table_levels(answer[rows], stored, table),
-        own(stored),
-        own(answer),
+        len(answer),
     )
     return read_arms(cases, lk.FAMILIES, SMALL_VOTES, TABLE_RIDGES)
 
@@ -442,23 +441,13 @@ def set_reads(train: sp.csr_array, labels: Labels, test: sp.csr_array) -> dict[s
     """
     present = np.asarray(sp.csr_array(train, dtype=np.int32).toarray(), dtype=np.int32)
     weights = merit_weights(present, labels)
-    stored, answer = (
-        sp.csr_array(train, dtype=np.int64)[:MEMORY],
-        sp.csr_array(test, dtype=np.int64),
-    )
-
-    def own(of: sp.csr_array) -> dict[str, lk.Levels]:
-        return {
-            "s": np.asarray(of.sum(axis=1), dtype=np.int64).ravel(),
-            "sw": np.asarray(of @ weights, dtype=np.int64).ravel(),
-        }
-
+    stored = sp.csr_array(train, dtype=np.int64)[:MEMORY]
+    answer = sp.csr_array(test, dtype=np.int64)
     cases = Cases(
         labels[:MEMORY],
         lambda rows: lk.set_levels(stored[rows], stored, weights),
         lambda rows: lk.set_levels(answer[rows], stored, weights),
-        own(stored),
-        own(answer),
+        answer.shape[0],
     )
     return read_arms(cases, lk.SET_FAMILIES, (), SET_RIDGES)
 
@@ -571,6 +560,16 @@ def catboost_default(
     return Answer((score > 0).astype(np.int8), score)
 
 
+def _for_trees(
+    train: pd.DataFrame, test: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+    """Return a table as LightGBM takes it, as CatBoost takes it, and its columns of categories."""
+    plain_train, plain_test = stress_methods._plain(train), stress_methods._plain(test)
+    _, categories = stress_methods.split_columns(plain_train)
+    a, b = stress_methods._for_boosting(plain_train, plain_test, categories)
+    return a, b, plain_train, plain_test, categories
+
+
 def _all_at_once(reads: Callable[[], dict[str, Answer]]) -> dict[str, Answer]:
     """Run reads that are computed together; each answer carries the seconds of them all."""
     held: dict[str, Answer] = {}
@@ -605,10 +604,12 @@ def table_arms(
         )
         answers.update({arm: fitted[of] for arm, of in named.items()})
 
-    if set(arms) & set(NEW_BARS):
-        plain_train, plain_test = stress_methods._plain(train), stress_methods._plain(test)
-        _, categories = stress_methods.split_columns(plain_train)
-        a, b = stress_methods._for_boosting(plain_train, plain_test, categories)
+    if "gbt_add_3k" in arms:
+        a, b, *_ = _for_trees(train.iloc[:SMALL], test)
+        few = labels[:SMALL]
+        answers["gbt_add_3k"] = stress_methods._timed(lambda: additive_boosting(a, few, b, seed))
+    if set(arms) & {"gbt_add", "gbt_tuned", "cat"}:
+        a, b, plain_train, plain_test, categories = _for_trees(train, test)
         if "gbt_add" in arms:
             answers["gbt_add"] = stress_methods._timed(
                 lambda: additive_boosting(a, labels, b, seed)

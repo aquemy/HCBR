@@ -135,11 +135,9 @@ def run(
     done = {task: stress_run._read_kept(checkpoint, task, commit) for task in work}
     read = sum(lines is not None for lines in done.values())
     left = [task for task in work if done[task] is None]
-    if jobs == 1:
-        for task in left:
-            done[task] = _task(task)
-            stress_run._keep(checkpoint, task, commit, done[task] or [])
-    elif left:
+    if left:
+        # Always in processes started for it, one job included: a library takes its number of
+        # threads when it is loaded, and the lines must not depend on the number of jobs.
         with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
             running = {pool.submit(_task, task): task for task in left}
             for finished in as_completed(running):

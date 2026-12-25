@@ -51,7 +51,7 @@ RHOS = (
     100.0,
 )
 #: What ``knn`` chooses its number of neighbours among.
-NEIGHBOURS = (1, 3, 10, 30, 100, 300)
+NEIGHBOURS = (1, 3, 10, 30, 100, 300, 1000, 3000)
 #: The highest order of each profile; None for every order.
 ORDERS: dict[str, int | None] = {"kv1": 1, "kv2": 2, "kv3": 3, "kvA": None}
 PROFILES = (*ORDERS, "knn")
@@ -222,11 +222,13 @@ def _log_votes(counted: Floats, profiles: Floats) -> Floats:
     return result
 
 
-def _neighbour_scores(counted: Floats, neighbours: int) -> Floats:
+def _neighbour_scores(counted: Floats, neighbours: int, back: Floats | None = None) -> Floats:
     """Return the share of class 1 among the ``neighbours`` stored cases of the highest levels.
 
     The stored cases of the last level taken count for the share of them that is needed. A case
-    to answer with fewer stored cases than ``neighbours`` takes them all.
+    to answer with fewer stored cases than ``neighbours`` takes them all. ``back``, of shape
+    (cases, 2): what the neighbours of each class count for, when the case is a stored case
+    answered without itself.
     """
     total = counted.sum(axis=1)
     above = np.cumsum(total[:, ::-1], axis=1)[:, ::-1]  # stored cases at this level or higher
@@ -239,8 +241,14 @@ def _neighbour_scores(counted: Floats, neighbours: int) -> Floats:
     higher_positive = np.concatenate([positive, zeros], axis=1)[rows, last + 1]
     here = total[rows, last]
     part = np.divide(wanted - higher, here, out=np.zeros(len(rows)), where=here > 0)
-    taken = higher_positive + part * counted[rows, 1, last]
-    result: Floats = np.divide(taken, wanted, out=np.full(len(rows), 0.5), where=wanted > 0)
+    ones = higher_positive + part * counted[rows, 1, last]
+    zeros_ = wanted - ones
+    if back is not None:
+        ones, zeros_ = ones * back[:, 1], zeros_ * back[:, 0]
+    both = ones + zeros_
+    share = np.divide(ones, both, out=np.full(len(rows), 0.5), where=both > 0)
+    # Rounded: scaled back, two cases with the same neighbours differ in the last digits.
+    result: Floats = np.round(share, DECIMALS)
     return result
 
 
@@ -258,7 +266,7 @@ def scores(
     ``knn`` scores a share of class 1, to be compared with one half.
 
     With ``skip``, case ``r`` is the stored case ``skip[r]`` and is answered by the others, the
-    vote of its own class multiplied by ``n / (n - 1)`` for the ``n`` stored cases of that class.
+    stored cases of its own class each counted ``n / (n - 1)`` times for the ``n`` of that class.
     """
     result = np.zeros((level.shape[0], len(profiles.settings)))
     if level.shape[0] == 0:
@@ -266,21 +274,24 @@ def scores(
     counted, low = counts(level, classes, skip)
     table = profiles.up_to(low + counted.shape[2] - 1)[:, low:]
     votes = _log_votes(counted, table)
+    back = None
     if skip is not None:
         # The class of a case answered without itself has one stored case fewer than when
-        # another case is answered. Its vote is scaled back to its full number of cases:
-        # without that, a profile that barely tells one stored case from another ranks the
-        # cases by the class they lost a vote in.
+        # another case is answered. What its stored cases count for is scaled back to its full
+        # number of cases: without that, a read that barely tells one stored case from another
+        # ranks the cases by the class they lost a case in.
         of_class = np.bincount(classes, minlength=2).astype(np.float64)
         own = classes[skip]
-        others = np.maximum(of_class[own] - 1.0, 1.0)
-        votes[np.arange(level.shape[0]), own, :] += np.log(of_class[own] / others)[:, None]
+        rows = np.arange(level.shape[0])
+        back = np.ones((level.shape[0], 2))
+        back[rows, own] = of_class[own] / np.maximum(of_class[own] - 1.0, 1.0)
+        votes += np.log(back)[:, :, None]
     floor = EMPTY + np.log(counted.sum(axis=2) + 1.0)
     votes = np.where(np.isfinite(votes), votes, floor[:, :, None])
     # Rounded, so that two cases with the same levels get the same score in any batch.
     result[:, profiles.votes] = np.round(votes[:, 1, :] - votes[:, 0, :], DECIMALS)
     for j in profiles.neighbours:
-        result[:, j] = _neighbour_scores(counted, int(profiles.settings[j].value))
+        result[:, j] = _neighbour_scores(counted, int(profiles.settings[j].value), back)
     return result
 
 
@@ -405,17 +416,25 @@ def set_levels(
     }
 
 
-def kernel(level: Levels, own: Levels, theirs: Levels, profile: Floats) -> Floats:
-    """Return ``phi`` of the levels, divided so that a case with itself gives 1.
+def kernel(level: Levels, profile: Floats, top: int) -> Floats:
+    """Return ``phi`` of the levels, divided by ``phi(top)``.
 
-    ``own`` and ``theirs``: the level of each case of the rows, and of the columns, with
-    itself. ``profile``: ``log phi`` at every level up to the largest of those. A case that
-    shares nothing with itself gives 0 with every case.
+    ``profile``: ``log phi`` at every level up to ``top``, the largest level a stored case has
+    with itself, which no level exceeds. The division is by one number, so the sets of cells a
+    profile adds up are counted as they are: a profile of order ``d`` is a sum of terms of at
+    most ``d`` cells, whatever cells a case lacks.
     """
-    with np.errstate(invalid="ignore"):
-        scaled = profile[level] - 0.5 * profile[own][:, None] - 0.5 * profile[theirs][None, :]
-    values: Floats = np.exp(np.where(np.isfinite(scaled), scaled, -np.inf))
+    if not np.isfinite(profile[top]):  # no stored case has a cell
+        return np.zeros(level.shape)
+    values: Floats = np.exp(profile[level] - profile[top])
     return values
+
+
+def significant(values: Floats, bits: int = 40) -> Floats:
+    """Round to ``bits`` binary digits, so that equal sums added in another order are equal."""
+    mantissa, exponent = np.frexp(values)
+    rounded: Floats = np.ldexp(np.round(np.ldexp(mantissa, bits)), exponent - bits)
+    return rounded
 
 
 def batches(rows: int, stored: int) -> list[slice]:
