@@ -106,6 +106,15 @@ class Spec:
             if rows - rows // stress_run.N_SPLITS <= ladder_methods.MEMORY
         ]
 
+    @property
+    def few_rows(self) -> list[str]:
+        """Return the datasets whose training rows are all stored by a solved read."""
+        return [
+            name
+            for name, rows in self.rows.items()
+            if rows - rows // stress_run.N_SPLITS <= ladder_methods.SMALL
+        ]
+
 
 def full_spec() -> Spec:
     """Return what the full run of the protocol contains."""
@@ -514,6 +523,92 @@ def _differences(
     )
 
 
+def across(scores: Values, names: Sequence[str], a: str, b: str) -> tuple[float, float, int, int]:
+    """Describe ``a`` minus ``b`` dataset by dataset, on the decision repetitions.
+
+    Returns the mean and the median over ``names`` of the difference of a dataset, and how many
+    datasets are above and below 0.
+    """
+    each = np.array(
+        [
+            stress_report.mean(scores, (name, "", a)) - stress_report.mean(scores, (name, "", b))
+            for name in names
+        ]
+    )
+    return (
+        float(each.mean()),
+        float(np.median(each)),
+        int((each > 0).sum()),
+        int((each < 0).sum()),
+    )
+
+
+#: The differences given dataset by dataset: the ladder, then the solved read without and with
+#: the weights of the columns against each bar, then the counted read.
+ACROSS: tuple[tuple[str, str], ...] = (
+    ("t_kv2_ridge", "t_kv1_ridge"),
+    ("t_kvA_ridge", "t_kv2_ridge"),
+    ("t_kvA_ridge", "t_kv1_ridge"),
+    ("gbt_tuned_3k", "gbt_add_3k"),
+    ("t_kvA_ridge", "s_kvA_ridge"),
+    ("t_kvA_ridge", "t_kvA_3k"),
+    (SOLVED, "t_kvA_ridge"),
+    ("t_kvA_ridge", "lr_3k"),
+    ("t_kvA_ridge", "gbt_3k"),
+    ("t_kvA_ridge", "gbt_tuned_3k"),
+    (SOLVED, "gbt_3k"),
+    (SOLVED, "gbt_tuned_3k"),
+    ("t_kvA_ridge", "lr"),
+    ("t_kvA_ridge", "gbt"),
+    ("t_kvA_ridge", "gbt_tuned"),
+    ("t_kvA_ridge", "cat"),
+    (SOLVED, "gbt_tuned"),
+    (SOLVED, "cat"),
+    (COUNTED, "hcbr"),
+    (COUNTED, "tw_knn"),
+    (COUNTED, "lr"),
+    (COUNTED, "lr_10k"),
+    (COUNTED, "gbt"),
+    (COUNTED, "gbt_tuned"),
+)
+
+
+def _across_section(scores: Values, spec: Spec) -> list[str]:
+    everything = list(spec.rows)
+    few = spec.few_rows
+    groups: list[tuple[str, Sequence[str]]] = [
+        ("all", everything),
+        ("interaction-heavy", spec.heavy),
+        (f"at most {ladder_methods.SMALL} training rows", few),
+        ("more training rows", [name for name in everything if name not in few]),
+    ]
+    groups = [group for group in groups if group[1]]
+
+    def cell(names: Sequence[str], a: str, b: str) -> str:
+        mean, median, up, down = across(scores, names, a, b)
+        return f"{mean:+.4f}, {median:+.4f}, {up}/{down}"
+
+    out = [
+        "### Across the datasets",
+        "",
+        "Not in the protocol: added after the results were seen, on the advice of their review. "
+        "The z of the tables above measures how a mean over these datasets moves when their "
+        "rows are shuffled and split again; it says nothing of other datasets. Here each "
+        "dataset counts once: first arm minus second arm on the decision repetitions, as the "
+        "mean over the datasets, their median, and the number of datasets above 0 and below. "
+        f"With at most {ladder_methods.SMALL} training rows, every arm sees the same rows; "
+        f"with more, an arm named `_3k` and a solved read keep {ladder_methods.SMALL} of them, "
+        f"and the weights of the columns of `{SOLVED}` are fitted on the classes of all.",
+        "",
+    ]
+    out += _table(
+        ["first arm", "second arm", *(f"{name} ({len(names)})" for name, names in groups)],
+        [[a, b, *(cell(names, a, b) for _, names in groups)] for a, b in ACROSS],
+        left=2,
+    )
+    return out
+
+
 def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
     auc = stress_report.values(lines, "auc", spec.seeds)
     mcc = stress_report.values(lines, "mcc", spec.seeds)
@@ -675,6 +770,7 @@ def _table_sections(lines: list[dict[str, Any]], spec: Spec) -> list[str]:
         ],
         left=3,
     )
+    out += _across_section(auc, spec)
     return out
 
 

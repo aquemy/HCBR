@@ -1076,6 +1076,26 @@ def test_a_line_that_differs_from_the_stress_benchmark_is_refused() -> None:
         report.check_reproduced([line], [], ("hcbr",))
 
 
+def test_a_difference_is_described_dataset_by_dataset() -> None:
+    scores = {
+        (name, "", arm): {"noise": np.full(3, 0.0), "decision": np.array([v - 0.01, v + 0.01])}
+        for name, a, b in (("d1", 0.80, 0.70), ("d2", 0.60, 0.61), ("d3", 0.75, 0.73))
+        for arm, v in (("a", a), ("b", b))
+    }
+    mean, median, up, down = report.across(scores, ["d1", "d2", "d3"], "a", "b")
+    assert mean == pytest.approx((0.10 - 0.01 + 0.02) / 3)
+    assert median == pytest.approx(0.02)
+    assert (up, down) == (2, 1)
+    assert report.across(scores, ["d2"], "a", "a") == (0.0, 0.0, 0, 0)
+
+
+def test_the_differences_given_by_dataset_are_between_arms_of_the_run() -> None:
+    assert {arm for pair in report.ACROSS for arm in pair} <= set(methods.TABLE_ARMS)
+    spec = report.full_spec()
+    assert len(spec.few_rows) == 10
+    assert set(spec.few_rows) <= set(spec.all_stored)
+
+
 def test_a_gap_is_closed_only_where_there_is_one() -> None:
     def values(
         low: float, arm: float, high: float
