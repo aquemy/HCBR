@@ -31,6 +31,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Stress benchmark** against naive Bayes, logistic regression, a random forest and LightGBM on
   the 30 binary datasets of TabArena-v0.1 and on six families of made-up problems, with its
   protocol and ten predictions fixed before the run (`experiments/stress`).
+- **Order-ladder study** of reads of the stored cases that use pairs, triples or all the sets of
+  cells two cases share, against logistic regression, LightGBM (default, tuned, and with trees of
+  one split) and CatBoost on the same 30 datasets, with its protocol and eighteen predictions
+  fixed before the run (`experiments/order_ladder`).
 - Build presets (`dev`, `release`, `asan-ubsan`, `tsan`, `coverage`, `fuzz`, `tidy`), unit,
   property and differential tests, two fuzz targets, formatting, static analysis and continuous
   integration on Linux (GCC 14 and 15, Clang 22) and macOS.

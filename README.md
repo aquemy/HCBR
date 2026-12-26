@@ -177,6 +177,19 @@ logistic regression do not.
 The protocol, the raw lines, the report and what the results do and do not allow one to say are
 in [`experiments/stress`](experiments/stress/README.md).
 
+A third study asks what the missing interactions are worth. It keeps the cells HCBR reads and
+replaces the sum of one weight per cell by a read of the stored cases that can use pairs, triples
+or all the sets of cells two cases share, with eighteen predictions written before the run. In
+short: with ordered cells and at most 3,000 stored cases, allowing pairs adds 0.020 AUC on the
+seven datasets where boosted trees were clearly ahead of a linear model, about what tuned trees
+gain from interactions on the same rows, and higher orders add little. That read is ahead of
+tuned LightGBM on the 10 datasets with at most 3,000 training rows and behind it, fitted on all
+the rows, on each of the 20 larger ones. A vote over the stored cases that fits no strength is
+0.040 above HCBR and stays behind logistic regression and the trees.
+
+The protocol, the raw lines, the report and what the results do and do not allow one to say are
+in [`experiments/order_ladder`](experiments/order_ladder/README.md).
+
 ## Data
 
 The repository holds no dataset. `data/manifest.toml` lists seven public ones (adult, breast,
